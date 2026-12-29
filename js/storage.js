@@ -1,28 +1,45 @@
 /**
- * Local-only persistence layer:
- * - IndexedDB for recorded videos & still photos (so clips survive page reloads)
- * - localStorage for user preferences and optional Gemini API key
+ * 100% Local-only persistence layer (zero cloud sync, zero API keys):
+ * - IndexedDB for recorded videos & still photos
+ * - localStorage for user preferences & activity timeline
  */
 
 const DB_NAME = 'littlevoice_media_db';
 const DB_VERSION = 1;
 const STORE_NAME = 'clips';
 const SETTINGS_KEY = 'littlevoice_settings_v1';
+const TIMELINE_KEY = 'littlevoice_timeline_v1';
+const MAX_TIMELINE_ITEMS = 100;
 
 const DEFAULT_SETTINGS = {
   sensitivity: 3,
-  speechLang: 'en-US',
   autoRecord: true,
-  geminiApiKey: '',
-  geminiModel: 'gemini-2.5-flash',
-  autoGeminiOnCry: false,
 };
+
+function sanitizeSettings(rawObj) {
+  const sensitivity = Math.min(5, Math.max(1, Number(rawObj?.sensitivity) || DEFAULT_SETTINGS.sensitivity));
+  const autoRecord =
+    typeof rawObj?.autoRecord === 'boolean' ? rawObj.autoRecord : DEFAULT_SETTINGS.autoRecord;
+  return { sensitivity, autoRecord };
+}
 
 export function loadSettings() {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (!raw) return { ...DEFAULT_SETTINGS };
-    return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    const parsed = JSON.parse(raw);
+    const clean = sanitizeSettings(parsed);
+    // Auto-purge any legacy cloud fields (e.g. old geminiApiKey / speechLang)
+    if (
+      parsed &&
+      ('geminiApiKey' in parsed ||
+        'geminiModel' in parsed ||
+        'autoGeminiOnCry' in parsed ||
+        'speechLang' in parsed)
+    ) {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(clean));
+    }
+    return clean;
   } catch (_) {
     return { ...DEFAULT_SETTINGS };
   }
@@ -30,9 +47,37 @@ export function loadSettings() {
 
 export function saveSettings(settings) {
   try {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...DEFAULT_SETTINGS, ...settings }));
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(sanitizeSettings(settings)));
   } catch (_) {
     // ignore storage quota / private mode issues
+  }
+}
+
+export function loadTimeline() {
+  try {
+    const raw = localStorage.getItem(TIMELINE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.slice(0, MAX_TIMELINE_ITEMS) : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+export function saveTimeline(items) {
+  try {
+    const trimmed = Array.isArray(items) ? items.slice(0, MAX_TIMELINE_ITEMS) : [];
+    localStorage.setItem(TIMELINE_KEY, JSON.stringify(trimmed));
+  } catch (_) {
+    // ignore storage quota / private mode issues
+  }
+}
+
+export function clearTimelineStorage() {
+  try {
+    localStorage.removeItem(TIMELINE_KEY);
+  } catch (_) {
+    // ignore
   }
 }
 

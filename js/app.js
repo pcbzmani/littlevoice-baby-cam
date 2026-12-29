@@ -1,29 +1,25 @@
 /**
- * Main controller for LittleVoice — Baby Cam, Cry Clues & Speech Listener.
+ * Main controller for LittleVoice — 100% Offline Private Baby Cam & Cry Helper.
+ * Zero outbound network requests, zero cloud speech APIs, zero external telemetry.
  */
 
 import { CryAnalyzer, getSensitivityMeta } from './cryAnalyzer.js';
-import { SpeechTracker, interpretEarlyWords } from './speechTracker.js';
-import {
-  VideoRecorder,
-  captureFrameBlob,
-  recordAudioSnippet,
-  formatDuration,
-} from './recorder.js';
+import { QUICK_BABY_WORDS, interpretEarlyWords } from './speechTracker.js';
+import { VideoRecorder, captureFrameBlob, formatDuration } from './recorder.js';
 import {
   loadSettings,
   saveSettings,
+  loadTimeline,
+  saveTimeline,
+  clearTimelineStorage,
   saveClip,
   getAllClips,
   deleteClip,
   clearAllClips,
 } from './storage.js';
-import { analyzeBabyWithGemini } from './geminiAnalyzer.js';
 import { DemoSimulator } from './demoSimulator.js';
 
 const dom = {
-  privacyBadge: document.getElementById('privacyBadge'),
-  privacyBadgeText: document.getElementById('privacyBadgeText'),
   demoModeBtn: document.getElementById('demoModeBtn'),
   settingsBtn: document.getElementById('settingsBtn'),
 
@@ -47,14 +43,15 @@ const dom = {
   snapshotBtn: document.getElementById('snapshotBtn'),
   flipCameraBtn: document.getElementById('flipCameraBtn'),
   autoRecordToggle: document.getElementById('autoRecordToggle'),
-  analyzeAiBtn: document.getElementById('analyzeAiBtn'),
-  analyzeAiLabel: document.getElementById('analyzeAiLabel'),
 
   waveformCanvas: document.getElementById('waveformCanvas'),
   metricDb: document.getElementById('metricDb'),
   metricPitch: document.getElementById('metricPitch'),
   speechStatusBadge: document.getElementById('speechStatusBadge'),
   liveSpeechText: document.getElementById('liveSpeechText'),
+  quickWordChips: document.getElementById('quickWordChips'),
+  customWordForm: document.getElementById('customWordForm'),
+  customWordInput: document.getElementById('customWordInput'),
 
   insightHeadline: document.getElementById('insightHeadline'),
   insightSourceTag: document.getElementById('insightSourceTag'),
@@ -64,6 +61,8 @@ const dom = {
   careChecklist: document.getElementById('careChecklist'),
 
   timelineList: document.getElementById('timelineList'),
+  exportTimelineBtn: document.getElementById('exportTimelineBtn'),
+  clearTimelineBtn: document.getElementById('clearTimelineBtn'),
   filterTabs: Array.from(document.querySelectorAll('.filter-tab')),
 
   clipsGrid: document.getElementById('clipsGrid'),
@@ -75,11 +74,7 @@ const dom = {
   closeSettingsBtn: document.getElementById('closeSettingsBtn'),
   sensitivityRange: document.getElementById('sensitivityRange'),
   sensitivityValue: document.getElementById('sensitivityValue'),
-  speechLangSelect: document.getElementById('speechLangSelect'),
-  geminiApiKeyInput: document.getElementById('geminiApiKeyInput'),
-  geminiModelSelect: document.getElementById('geminiModelSelect'),
-  autoGeminiCryToggle: document.getElementById('autoGeminiCryToggle'),
-  clearApiKeyBtn: document.getElementById('clearApiKeyBtn'),
+  wipeAllDataBtn: document.getElementById('wipeAllDataBtn'),
 };
 
 let settings = loadSettings();
@@ -87,42 +82,17 @@ let activeStream = null;
 let mode = 'idle'; // 'idle' | 'camera' | 'demo'
 let facingMode = 'user';
 let autoRecordingActive = false;
-let lastAutoGeminiTs = 0;
-let aiBusy = false;
-let aiInsightLockUntil = 0;
 let latestReasonLabel = '';
-let latestSpeechSnippet = '';
 let currentFilter = 'all';
-let timelineItems = [];
+let timelineItems = loadTimeline();
 let clipObjectUrls = new Map();
 
-// Core engines
+// Core on-device engines
 const cryAnalyzer = new CryAnalyzer({
   waveformCanvas: dom.waveformCanvas,
   onUpdate: handleAcousticUpdate,
   onCryEpisode: handleCryEpisode,
   onBabbleDetected: handleAcousticBabble,
-});
-
-const speechTracker = new SpeechTracker({
-  onStatus: (status) => {
-    dom.speechStatusBadge.textContent = status;
-  },
-  onInterim: (text) => {
-    dom.liveSpeechText.textContent = `“${text}…”`;
-    dom.liveSpeechText.classList.add('is-interim');
-  },
-  onFinal: ({ text, hints }) => {
-    latestSpeechSnippet = text;
-    dom.liveSpeechText.textContent = `“${text}”`;
-    dom.liveSpeechText.classList.remove('is-interim');
-    addTimelineItem({
-      kind: 'speech',
-      title: 'Baby Speech',
-      text: `“${text}”`,
-      sub: hints.length ? `Possible meaning: ${hints.join(' · ')}` : 'Captured via on-device browser speech recognition',
-    });
-  },
 });
 
 const videoRecorder = new VideoRecorder({
@@ -142,9 +112,9 @@ const videoRecorder = new VideoRecorder({
     await renderClipsLibrary();
     addTimelineItem({
       kind: clip.trigger === 'auto-cry' ? 'cry' : 'speech',
-      title: clip.trigger === 'auto-cry' ? 'Auto-Saved Cry Video' : 'Video Saved',
+      title: clip.trigger === 'auto-cry' ? 'Auto-Saved Cry Video' : 'Video Saved Locally',
       text: `${clip.title} (${formatDuration(clip.durationMs)})`,
-      sub: clip.note || 'Stored privately in your browser library below.',
+      sub: clip.note || 'Stored privately in your browser IndexedDB below.',
     });
   },
 });
@@ -152,16 +122,7 @@ const videoRecorder = new VideoRecorder({
 const demoSimulator = new DemoSimulator({
   canvas: dom.demoCanvas,
   onSimulatedSpeech: (phrase) => {
-    latestSpeechSnippet = phrase;
-    const hints = interpretEarlyWords(phrase);
-    dom.liveSpeechText.textContent = `“${phrase}”`;
-    dom.liveSpeechText.classList.remove('is-interim');
-    addTimelineItem({
-      kind: 'speech',
-      title: 'Baby Speech (Demo)',
-      text: `“${phrase}”`,
-      sub: hints.length ? `Possible meaning: ${hints.join(' · ')}` : 'Simulated early baby babble',
-    });
+    logBabyWord(phrase, 'Simulated early baby babble (local demo)');
   },
 });
 
@@ -170,30 +131,47 @@ const demoSimulator = new DemoSimulator({
 // =========================================================================
 
 function init() {
+  renderQuickWordChips();
   applySettingsToUI();
   bindEvents();
+  renderTimeline();
   renderClipsLibrary();
-  cryAnalyzer._drawFlatWaveform();
+  cryAnalyzer.drawFlatWaveform();
+}
+
+function renderQuickWordChips() {
+  dom.quickWordChips.innerHTML = '';
+  for (const item of QUICK_BABY_WORDS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'word-chip';
+    btn.textContent = `+ ${item.label}`;
+    btn.addEventListener('click', () => {
+      logBabyWord(item.text, 'Logged offline via quick chip');
+    });
+    dom.quickWordChips.appendChild(btn);
+  }
+}
+
+function logBabyWord(rawText, fallbackSub = 'Logged offline by parent') {
+  const text = String(rawText || '').trim();
+  if (!text) return;
+  const hints = interpretEarlyWords(text);
+  dom.liveSpeechText.textContent = `“${text}”`;
+  dom.liveSpeechText.classList.remove('is-interim');
+  addTimelineItem({
+    kind: 'speech',
+    title: 'Baby Word / Sound',
+    text: `“${text}”`,
+    sub: hints.length ? `Possible meaning: ${hints.join(' · ')}` : fallbackSub,
+  });
 }
 
 function applySettingsToUI() {
   dom.autoRecordToggle.checked = Boolean(settings.autoRecord);
   dom.sensitivityRange.value = String(settings.sensitivity);
   dom.sensitivityValue.textContent = getSensitivityMeta(settings.sensitivity).label;
-  dom.speechLangSelect.value = settings.speechLang;
-  dom.geminiApiKeyInput.value = settings.geminiApiKey || '';
-  dom.geminiModelSelect.value = settings.geminiModel || 'gemini-2.5-flash';
-  dom.autoGeminiCryToggle.checked = Boolean(settings.autoGeminiOnCry);
-
   cryAnalyzer.setSensitivity(settings.sensitivity);
-  speechTracker.setLanguage(settings.speechLang);
-
-  const hasAiKey = Boolean(settings.geminiApiKey?.trim());
-  dom.privacyBadge.classList.toggle('status-chip--ai', hasAiKey);
-  dom.privacyBadgeText.textContent = hasAiKey
-    ? 'Private + Gemini AI Ready'
-    : 'On-Device Private';
-  dom.analyzeAiLabel.textContent = hasAiKey ? 'Ask Gemini AI' : 'Set up Gemini AI';
 }
 
 function bindEvents() {
@@ -211,8 +189,13 @@ function bindEvents() {
 
   dom.flipCameraBtn.addEventListener('click', async () => {
     if (mode !== 'camera') return;
+    const previousFacing = facingMode;
     facingMode = facingMode === 'user' ? 'environment' : 'user';
-    await startCamera();
+    const ok = await startCamera();
+    if (!ok) {
+      facingMode = previousFacing;
+      await startCamera();
+    }
   });
 
   dom.recordBtn.addEventListener('click', () => {
@@ -234,19 +217,18 @@ function bindEvents() {
     saveSettings(settings);
   });
 
-  dom.analyzeAiBtn.addEventListener('click', () => {
-    if (!settings.geminiApiKey?.trim()) {
-      openSettingsModal();
-      return;
-    }
-    runGeminiAnalysis('manual');
+  dom.customWordForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const val = dom.customWordInput.value.trim();
+    if (!val) return;
+    logBabyWord(val, 'Logged offline by parent');
+    dom.customWordInput.value = '';
   });
 
   // Demo scenario buttons
   dom.demoSimulatorBar.querySelectorAll('.demo-chip').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const scenario = btn.dataset.demo;
-      setDemoScenario(scenario);
+      setDemoScenario(btn.dataset.demo);
     });
   });
 
@@ -261,6 +243,15 @@ function bindEvents() {
       });
       renderTimeline();
     });
+  });
+
+  dom.exportTimelineBtn.addEventListener('click', exportTimelineJson);
+
+  dom.clearTimelineBtn.addEventListener('click', () => {
+    if (!confirm('Clear all saved speech and cry log entries?')) return;
+    timelineItems = [];
+    clearTimelineStorage();
+    renderTimeline();
   });
 
   // Clear recordings library
@@ -278,9 +269,14 @@ function bindEvents() {
     dom.sensitivityValue.textContent = getSensitivityMeta(val).label;
   });
 
-  dom.clearApiKeyBtn.addEventListener('click', () => {
-    dom.geminiApiKeyInput.value = '';
-    dom.autoGeminiCryToggle.checked = false;
+  dom.wipeAllDataBtn.addEventListener('click', async () => {
+    if (!confirm('Wipe ALL local videos, photos, and timeline notes from this browser?')) return;
+    await clearAllClips();
+    timelineItems = [];
+    clearTimelineStorage();
+    renderTimeline();
+    await renderClipsLibrary();
+    dom.settingsModal.close();
   });
 
   dom.settingsForm.addEventListener('submit', (e) => {
@@ -288,14 +284,20 @@ function bindEvents() {
     settings = {
       ...settings,
       sensitivity: Number(dom.sensitivityRange.value),
-      speechLang: dom.speechLangSelect.value,
-      geminiApiKey: dom.geminiApiKeyInput.value.trim(),
-      geminiModel: dom.geminiModelSelect.value,
-      autoGeminiOnCry: dom.autoGeminiCryToggle.checked,
     };
     saveSettings(settings);
     applySettingsToUI();
     dom.settingsModal.close();
+  });
+
+  // Clean up camera/mic tracks and object URLs when leaving the page
+  window.addEventListener('beforeunload', () => {
+    if (activeStream) {
+      activeStream.getTracks().forEach((tr) => tr.stop());
+    }
+    for (const url of clipObjectUrls.values()) {
+      URL.revokeObjectURL(url);
+    }
   });
 }
 
@@ -309,14 +311,14 @@ function openSettingsModal() {
 // =========================================================================
 
 async function startCamera() {
-  stopActiveSession();
+  await stopActiveSession();
   dom.cameraErrorText.classList.add('hidden');
 
   if (!navigator.mediaDevices?.getUserMedia) {
     showCameraError(
-      'Your browser does not allow camera access on this address. Open LittleVoice on localhost or HTTPS, or click "Launch Demo Mode" to test right now.'
+      'Your browser does not allow camera access on this address. Launch LittleVoice with start-local.bat (http://127.0.0.1:8787) or click "Launch Demo Mode" to test right now.'
     );
-    return;
+    return false;
   }
 
   try {
@@ -344,9 +346,11 @@ async function startCamera() {
 
     setControlsActive(true, false);
     cryAnalyzer.start(stream);
-    speechTracker.start();
-    dom.liveSpeechText.textContent = 'Listening for baby words, cooing, or cries…';
+    dom.speechStatusBadge.textContent = 'Local mic active';
+    dom.liveSpeechText.textContent =
+      'Listening locally for cooing, babbling, or cries — tap a chip to log words.';
     dom.liveSpeechText.classList.add('is-interim');
+    return true;
   } catch (err) {
     const friendly =
       err?.name === 'NotAllowedError'
@@ -355,11 +359,12 @@ async function startCamera() {
         ? 'No camera or microphone was detected on this device. You can try Demo Mode to preview all features.'
         : `Could not open camera (${err?.message || 'unknown error'}). Try Demo Mode to test the interface.`;
     showCameraError(friendly);
+    return false;
   }
 }
 
-function startDemo(initialScenario = 'hungry') {
-  stopActiveSession();
+async function startDemo(initialScenario = 'hungry') {
+  await stopActiveSession();
   dom.cameraErrorText.classList.add('hidden');
 
   const { stream, audioCtx } = demoSimulator.start(initialScenario);
@@ -372,10 +377,10 @@ function startDemo(initialScenario = 'hungry') {
   dom.cameraIdleOverlay.classList.add('hidden');
 
   setControlsActive(true, true);
-  cryAnalyzer.externalAudioCtx = true;
   cryAnalyzer.start(stream, audioCtx);
-  dom.speechStatusBadge.textContent = 'Demo listener active';
-  dom.liveSpeechText.textContent = 'Switch scenarios above to simulate crying or baby words…';
+  dom.speechStatusBadge.textContent = 'Local demo active';
+  dom.liveSpeechText.textContent =
+    'Switch scenarios above to simulate crying or baby words — 100% offline.';
   dom.liveSpeechText.classList.add('is-interim');
 
   highlightDemoChip(initialScenario);
@@ -397,13 +402,13 @@ function highlightDemoChip(scenario) {
   });
 }
 
-function stopActiveSession() {
+async function stopActiveSession() {
+  // Flush and persist any active recording BEFORE tearing down stream tracks
   if (videoRecorder.isRecording) {
-    videoRecorder.stop();
+    await videoRecorder.stopAsync();
   }
+
   cryAnalyzer.stop();
-  cryAnalyzer.externalAudioCtx = false;
-  speechTracker.stop();
   demoSimulator.stop();
 
   if (activeStream) {
@@ -420,8 +425,10 @@ function stopActiveSession() {
   updateStateHud('idle', 'Standby');
   dom.metricDb.textContent = '-- dB';
   dom.metricPitch.textContent = '-- Hz';
-  dom.liveSpeechText.textContent = 'Start the camera or Demo Mode to hear baby words and babbling…';
-  dom.liveSpeechText.classList.remove('is-interim');
+  dom.speechStatusBadge.textContent = 'Local acoustic';
+  dom.liveSpeechText.textContent =
+    'Auto-detects cooing & babbling locally. Tap a chip or type below to save an early word…';
+  dom.liveSpeechText.classList.add('is-interim');
 }
 
 function setControlsActive(active, isDemo) {
@@ -434,7 +441,6 @@ function setControlsActive(active, isDemo) {
   dom.recordBtn.disabled = !active;
   dom.snapshotBtn.disabled = !active;
   dom.flipCameraBtn.disabled = !active || isDemo;
-  dom.analyzeAiBtn.disabled = !active;
 }
 
 function showCameraError(msg) {
@@ -443,7 +449,7 @@ function showCameraError(msg) {
 }
 
 // =========================================================================
-// Acoustic Cry & Speech Handlers
+// On-Device Acoustic Cry & Vocal Handlers
 // =========================================================================
 
 function handleAcousticUpdate(data) {
@@ -458,36 +464,20 @@ function handleAcousticUpdate(data) {
   };
   updateStateHud(data.state, hudLabels[data.state] || 'Listening');
 
-  // Auto-record video when crying sustains > 2.2s
+  // Auto-record video locally when crying sustains > 2.2s
   if (settings.autoRecord && activeStream) {
     if (data.state === 'cry' && data.cryDurationMs >= 2200 && !videoRecorder.isRecording) {
       autoRecordingActive = true;
       const topLabel = data.reasons[0]?.shortLabel || 'Crying';
       videoRecorder.start(activeStream, {
         title: `Cry Clip · ${topLabel}`,
-        note: `Auto-recorded when crying was detected (${data.pitchHz || '--'} Hz)`,
+        note: `Auto-recorded locally (${data.pitchHz || '--'} Hz)`,
         trigger: 'auto-cry',
       });
     } else if (autoRecordingActive && videoRecorder.isRecording && data.calmDurationMs >= 6500) {
       videoRecorder.stop();
     }
   }
-
-  // Optional auto Gemini AI when crying sustains > 5s (max once per 60s)
-  if (
-    settings.autoGeminiOnCry &&
-    settings.geminiApiKey?.trim() &&
-    data.state === 'cry' &&
-    data.cryDurationMs >= 5000 &&
-    !aiBusy &&
-    Date.now() - lastAutoGeminiTs > 60000
-  ) {
-    lastAutoGeminiTs = Date.now();
-    runGeminiAnalysis('auto');
-  }
-
-  // Avoid overwriting a fresh Gemini AI insight for 15 seconds
-  if (Date.now() < aiInsightLockUntil) return;
 
   if ((data.state === 'cry' || data.state === 'fuss') && data.reasons.length > 0) {
     const top = data.reasons[0];
@@ -505,8 +495,8 @@ function handleAcousticUpdate(data) {
     renderInsightCard({
       headline: 'Happy cooing or early speech',
       summary:
-        'Soft, melodic vocal sounds detected without cry tension. Watch the speech caption strip for early words.',
-      sourceLabel: 'On-Device',
+        'Soft, melodic vocal sounds detected locally without cry tension. Tap a quick chip below the camera to save any words you heard.',
+      sourceLabel: '100% On-Device',
       sourceKind: 'default',
       reasons: [],
       checklist: [],
@@ -516,8 +506,8 @@ function handleAcousticUpdate(data) {
     renderInsightCard({
       headline: 'All calm in the nursery',
       summary:
-        'Background sound is peaceful. LittleVoice is quietly listening for crying patterns or early words.',
-      sourceLabel: 'On-Device',
+        'Background sound is peaceful. LittleVoice is quietly listening locally for crying patterns or cooing.',
+      sourceLabel: '100% On-Device',
       sourceKind: 'default',
       reasons: [],
       checklist: [],
@@ -530,16 +520,18 @@ function handleCryEpisode({ topReason, pitchHz }) {
     kind: 'cry',
     title: `Cry Detected · ${topReason.shortLabel} (${topReason.confidence}%)`,
     text: topReason.summary,
-    sub: pitchHz ? `Avg cry pitch ~${pitchHz} Hz · On-device pattern clue` : 'On-device pattern clue',
+    sub: pitchHz ? `Avg cry pitch ~${pitchHz} Hz · On-device DSP clue` : 'On-device DSP clue',
   });
 }
 
 function handleAcousticBabble({ label, pitchHz }) {
+  dom.liveSpeechText.textContent = label;
+  dom.liveSpeechText.classList.remove('is-interim');
   addTimelineItem({
     kind: 'speech',
     title: 'Baby Vocalization',
     text: label,
-    sub: pitchHz ? `Voice pitch ~${pitchHz} Hz` : 'Gentle non-cry sounds',
+    sub: pitchHz ? `Voice pitch ~${pitchHz} Hz · Detected offline` : 'Gentle non-cry sounds',
   });
 }
 
@@ -553,11 +545,7 @@ function renderInsightCard({ headline, summary, sourceLabel, sourceKind, reasons
   dom.insightSummary.textContent = summary;
   dom.insightSourceTag.textContent = sourceLabel;
   dom.insightSourceTag.className =
-    sourceKind === 'ai'
-      ? 'source-tag source-tag--ai'
-      : sourceKind === 'cry'
-      ? 'source-tag source-tag--cry'
-      : 'source-tag';
+    sourceKind === 'cry' ? 'source-tag source-tag--cry' : 'source-tag';
 
   if (!reasons || reasons.length === 0) {
     dom.reasonBreakdown.innerHTML =
@@ -591,76 +579,6 @@ function renderInsightCard({ headline, summary, sourceLabel, sourceKind, reasons
 }
 
 // =========================================================================
-// Optional Gemini AI Analysis
-// =========================================================================
-
-async function runGeminiAnalysis(trigger = 'manual') {
-  if (!activeStream || aiBusy) return;
-  aiBusy = true;
-  dom.analyzeAiBtn.disabled = true;
-  dom.analyzeAiLabel.textContent = 'Listening 5s…';
-
-  try {
-    const sourceEl = mode === 'demo' ? dom.demoCanvas : dom.cameraVideo;
-    const [imageBlob, audioBlob] = await Promise.all([
-      captureFrameBlob(sourceEl, 'image/jpeg', 0.82),
-      recordAudioSnippet(activeStream, 5000),
-    ]);
-
-    dom.analyzeAiLabel.textContent = 'Asking Gemini…';
-    const result = await analyzeBabyWithGemini({
-      apiKey: settings.geminiApiKey.trim(),
-      model: settings.geminiModel,
-      audioBlob,
-      imageBlob,
-      recentSpeech: latestSpeechSnippet,
-    });
-
-    aiInsightLockUntil = Date.now() + 18000;
-    const reasonBars = [{ label: result.likelyReason, pct: result.confidence }];
-    if (result.runnerUpReason) {
-      reasonBars.push({ label: result.runnerUpReason, pct: result.runnerUpConfidence });
-    }
-
-    renderInsightCard({
-      headline: result.likelyReason,
-      summary: `${result.explanation} Heard: ${result.whatBabySaid}`,
-      sourceLabel: 'Gemini AI',
-      sourceKind: 'ai',
-      reasons: reasonBars,
-      checklist: result.gentleNextSteps,
-    });
-
-    if (result.whatBabySaid && !/no (speech|clear words)/i.test(result.whatBabySaid)) {
-      dom.liveSpeechText.textContent = result.whatBabySaid;
-      dom.liveSpeechText.classList.remove('is-interim');
-    }
-
-    addTimelineItem({
-      kind: 'ai',
-      title: `Gemini AI · ${result.likelyReason} (${result.confidence}%)`,
-      text: result.explanation,
-      sub: `Speech / Sounds: ${result.whatBabySaid}`,
-    });
-  } catch (err) {
-    if (trigger === 'manual') {
-      addTimelineItem({
-        kind: 'ai',
-        title: 'Gemini AI Notice',
-        text: err.message || 'Could not reach Gemini API.',
-        sub: 'Check your API key in Settings & AI. On-device monitoring continues normally.',
-      });
-    }
-  } finally {
-    aiBusy = false;
-    dom.analyzeAiBtn.disabled = mode === 'idle';
-    dom.analyzeAiLabel.textContent = settings.geminiApiKey?.trim()
-      ? 'Ask Gemini AI'
-      : 'Set up Gemini AI';
-  }
-}
-
-// =========================================================================
 // Snapshot & Clips Library
 // =========================================================================
 
@@ -668,7 +586,11 @@ async function handleSnapshot() {
   if (mode === 'idle') return;
   const sourceEl = mode === 'demo' ? dom.demoCanvas : dom.cameraVideo;
   const blob = await captureFrameBlob(sourceEl, 'image/png', 1);
-  if (!blob) return;
+  if (!blob) {
+    dom.liveSpeechText.textContent = 'Camera frame still warming up — try Photo again in a second.';
+    dom.liveSpeechText.classList.add('is-interim');
+    return;
+  }
 
   await saveClip({
     id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -687,7 +609,6 @@ async function handleSnapshot() {
 }
 
 async function renderClipsLibrary() {
-  // Revoke previous object URLs to avoid memory leaks
   for (const url of clipObjectUrls.values()) {
     URL.revokeObjectURL(url);
   }
@@ -701,7 +622,7 @@ async function renderClipsLibrary() {
     dom.clipsGrid.innerHTML = `
       <div class="empty-library">
         <p>Your recorded clips and snapshots will appear here.</p>
-        <span>Record manually anytime, or leave <strong>Auto-record cry</strong> on to automatically save cry moments so you can review or download them.</span>
+        <span>Record manually anytime, or leave <strong>Auto-record cry</strong> on to automatically save cry moments locally so you can review or download them.</span>
       </div>`;
     return;
   }
@@ -750,7 +671,7 @@ async function renderClipsLibrary() {
 }
 
 // =========================================================================
-// Timeline Helpers
+// Persistent Local Timeline Helpers
 // =========================================================================
 
 function addTimelineItem({ kind, title, text, sub }) {
@@ -760,19 +681,48 @@ function addTimelineItem({ kind, title, text, sub }) {
     title,
     text,
     sub,
-    time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+    time: new Date().toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    }),
   });
-  if (timelineItems.length > 60) {
-    timelineItems.pop();
+  if (timelineItems.length > 100) {
+    timelineItems.length = 100;
   }
+  saveTimeline(timelineItems);
   renderTimeline();
 }
 
+function exportTimelineJson() {
+  if (timelineItems.length === 0) return;
+  const payload = JSON.stringify(
+    {
+      exportedAt: new Date().toISOString(),
+      privacy: '100% local export from LittleVoice Baby Cam',
+      entries: timelineItems,
+    },
+    null,
+    2
+  );
+  const blob = new Blob([payload], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `littlevoice-log-${new Date().toISOString().slice(0, 10)}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function renderTimeline() {
+  const hasAny = timelineItems.length > 0;
+  dom.exportTimelineBtn.classList.toggle('hidden', !hasAny);
+  dom.clearTimelineBtn.classList.toggle('hidden', !hasAny);
+
   const filtered = timelineItems.filter((item) => {
     if (currentFilter === 'all') return true;
     if (currentFilter === 'speech') return item.kind === 'speech';
-    if (currentFilter === 'cry') return item.kind === 'cry' || item.kind === 'ai';
+    if (currentFilter === 'cry') return item.kind === 'cry';
     return true;
   });
 
@@ -780,7 +730,7 @@ function renderTimeline() {
     dom.timelineList.innerHTML = `
       <div class="empty-state">
         <p>No ${currentFilter === 'all' ? 'moments' : currentFilter} logged yet.</p>
-        <span>Recognized baby words, cooing, and cry insights will appear here with timestamps.</span>
+        <span>Acoustic cooing, tapped early words, and cry insights will appear here with timestamps.</span>
       </div>`;
     return;
   }
@@ -788,10 +738,10 @@ function renderTimeline() {
   dom.timelineList.innerHTML = filtered
     .map(
       (item) => `
-      <article class="timeline-item timeline-item--${item.kind}">
+      <article class="timeline-item timeline-item--${item.kind === 'cry' ? 'cry' : 'speech'}">
         <div class="timeline-item-top">
           <span class="timeline-kind">${escapeHtml(item.title)}</span>
-          <span class="timeline-time mono">${item.time}</span>
+          <span class="timeline-time mono">${escapeHtml(item.time)}</span>
         </div>
         <p class="timeline-text">${escapeHtml(item.text)}</p>
         ${item.sub ? `<p class="timeline-sub">${escapeHtml(item.sub)}</p>` : ''}

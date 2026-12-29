@@ -1,42 +1,41 @@
-# LittleVoice — Baby Cam, Cry Clues & Speech Listener
+# LittleVoice — 100% Offline Private Baby Cam & Cry Helper
 
-A private, browser-based baby camera web app that records video, listens for crying patterns to suggest likely needs, transcribes early baby words/babbling, and optionally connects to Gemini AI for deeper audio + visual analysis.
+A **strictly local, zero-network** browser baby monitor that runs completely on your own computer. No audio, no video, no photos, and no telemetry ever leave your device — it works even with Wi-Fi completely turned off.
+
+## Strict Privacy Architecture
+
+- **Browser-Enforced Zero Network (`Content-Security-Policy: connect-src 'none'`):** Both `index.html` and `server.mjs` lock down the page so `fetch`, `XMLHttpRequest`, `WebSocket`, and `sendBeacon` are mathematically blocked by the browser.
+- **Zero Cloud AI or Cloud Speech:** Gemini cloud uploads and browser cloud `SpeechRecognition` (which streams mic audio to Google/Apple servers) have been completely removed.
+- **Zero External Assets:** No Google Fonts, no CDNs, no analytics, and no external scripts.
+- **Loopback-Only Local Server:** `server.mjs` binds exclusively to `127.0.0.1:8787` (never exposed to your local Wi-Fi or the internet) and serves an explicit allowlist of app files.
+- **Local-Only Persistence:** Recorded videos & snapshots stay inside your browser's **IndexedDB**, and cry/word timeline notes stay in **localStorage** with 1-click JSON export and 1-click **Wipe All Local Data**.
 
 ## Features
 
-- **Live Camera & Local Video Recording** (`js/recorder.js`, `js/storage.js`):
-  - Opens your front or back camera & microphone right in Chrome, Edge, or Safari.
-  - Record videos manually, snap still photos, or leave **Auto-record cry** enabled to automatically record whenever sustained crying is detected.
-  - Clips and photos are stored privately in your browser's IndexedDB and can be played back or downloaded (`.webm` / `.mp4` / `.png`).
-- **On-Device Cry Detection & Reason Clues** (`js/cryAnalyzer.js`):
-  - Uses the Web Audio API to track loudness (dB), fundamental pitch (Hz), harmonicity, and cry burst rhythm in real time.
-  - Suggests likely non-medical needs (**Hungry**, **Sleepy / Overtired**, **Tummy / Gas**, **Diaper / Uncomfortable**, or **Needs Comfort**) with a tailored parent checklist.
-  - Adjustable sensitivity slider for quiet rooms vs. white-noise machines.
-- **Baby Speech & Early-Word Listener** (`js/speechTracker.js`):
-  - Uses the browser's Web Speech API (supports English, Arabic, Spanish, French, Hindi, Urdu, Mandarin, etc.) to catch early words (`mama`, `dada`, `milk`, `water`, `up`, `more`, etc.) and logs cooing/babbling moments on a timestamped timeline.
-- **Optional Gemini AI Deep Analysis** (`js/geminiAnalyzer.js`):
-  - Off by default — **zero cloud calls** unless you paste your own Gemini API key in **Settings & AI**.
-  - Captures a 5-second audio clip + camera snapshot and asks Gemini (`gemini-2.5-flash` or `gemini-2.5-pro`) why your baby may be crying and what he might be trying to say.
-- **Interactive Demo Mode** (`js/demoSimulator.js`):
-  - Test Hungry, Sleepy, Gas/Tummy cries, Baby Babbling, waveform visuals, and auto-recording without needing a camera or a crying baby.
+- **Live Baby Camera & Auto-Record:** Uses your webcam & microphone locally; automatically records cry clips when crying lasts over 2.2 seconds, plus manual video recording and still snapshots.
+- **On-Device Web Audio Cry Clues:** Real-time waveform, dB, fundamental pitch (Hz via autocorrelation), spectral band analysis, and burst-rhythm tracking estimate likely needs (*Hungry*, *Sleepy / Tired*, *Tummy / Gas*, *Uncomfortable*, *Needs Comfort*) with calm care checklists.
+- **Offline Baby Vocal & Word Logger:** Automatically detects gentle cooing and babbling via local Web Audio math, plus 1-tap milestone chips (`Mama`, `Dada`, `Milk`, `Water`, `Up`, `Happy Coo`, `Giggle`) and a custom word input.
+- **Offline Interactive Demo Mode:** Test all cry profiles (*Calm*, *Hungry*, *Sleepy*, *Gas / Tummy*, *Babbling*) without a camera or crying baby using a local synthesized nursery stream.
 
-## How to Run Locally
+## Quick Start (100% Local)
 
-Because browsers require a secure context (`http://localhost` or `https://`) for camera & microphone access, serve the folder with any static server:
+> Why use the local launcher instead of opening `index.html` directly via `file://`?  
+> Browsers restrict ES Modules (`<script type="module">`) and camera/microphone permissions on `file://` URLs, while allowing them cleanly on `http://127.0.0.1`.
 
+### Option 1: One-Click Windows Launcher
+Double-click **`start-local.bat`** — it launches the loopback-only server at `http://127.0.0.1:8787` and opens your browser automatically.
+
+### Option 2: Command Line (Node.js — zero packages to install)
 ```bash
-# Option 1: Python 3
-python3 -m http.server 8080
+node server.mjs
+```
+Then open **`http://127.0.0.1:8787`** in Chrome, Edge, or Firefox.
 
-# Option 2: Node.js
-npx serve -l 8080
+### Option 3: Python fallback
+```bash
+python -m http.server 8787 --bind 127.0.0.1
 ```
 
-Then open **http://localhost:8080** in Chrome, Edge, or Safari.
+## Disclaimer
 
-> **Using on a phone?** Mobile browsers require **HTTPS** to access the camera on a remote address. You can host this static folder over HTTPS (for example on Google Cloud / Firebase Hosting, Netlify, or GitHub Pages) to open it directly on your phone.
-
-## Important Safety & Privacy Note
-
-- **100% private by default**: All audio, video, and recordings remain inside your browser unless you explicitly add a Gemini API key and trigger AI analysis.
-- **Not medical advice**: Cry-reason clues and AI interpretations are helpful parenting hints only — never a substitute for checking on your baby directly or consulting a pediatrician.
+Acoustic cry clues are supportive, non-medical estimates only. Always check on your baby directly and consult a pediatrician if anything seems unusual.

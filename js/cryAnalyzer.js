@@ -1,11 +1,14 @@
 /**
  * On-device acoustic cry detector and pattern analyzer using Web Audio API.
+ * 100% local DSP — zero network calls.
  *
  * Extracts RMS energy, fundamental pitch (F0 via autocorrelation),
  * spectral energy bands, spectral tonality, and rhythmic cry burst envelopes
  * to distinguish calm room noise, cooing/babbling, fussing, and crying,
  * then estimates likely needs with supportive care checklists.
  */
+
+import { classifyVocalSound } from './speechTracker.js';
 
 export const CRY_REASONS = {
   hungry: {
@@ -17,7 +20,7 @@ export const CRY_REASONS = {
     checklist: [
       'Check how long it has been since the last feed.',
       'Look for rooting, lip-smacking, or sucking on fists.',
-      'Offer a feed and watch if he settles quickly.',
+      'Offer a feed and watch if baby settles quickly.',
     ],
   },
   sleepy: {
@@ -40,7 +43,7 @@ export const CRY_REASONS = {
       'Higher-pitched, tense, or sudden-onset cries with strong upper harmonics can signal trapped gas or tummy discomfort.',
     checklist: [
       'Try burping upright over your shoulder for a few minutes.',
-      'Gently bicycle his legs or rub his tummy clockwise.',
+      'Gently bicycle baby’s legs or rub their tummy clockwise.',
       'Watch for a pulled-up knee posture or tight belly.',
     ],
   },
@@ -52,7 +55,7 @@ export const CRY_REASONS = {
       'Irregular, fussy bursts with shifting pitch often happen when something feels wet, tight, too warm, or too cool.',
     checklist: [
       'Check for a wet or soiled diaper.',
-      'Feel the back of his neck to check if he is too warm or chilly.',
+      'Feel the back of baby’s neck to check if they are too warm or chilly.',
       'Check socks, zippers, or tags for any pinching or stray hair.',
     ],
   },
@@ -61,9 +64,9 @@ export const CRY_REASONS = {
     label: 'Wants Cuddles or Reassurance',
     shortLabel: 'Needs Comfort',
     summary:
-      'Short, intermittent calls with listening pauses often mean he simply wants to see your face or be held.',
+      'Short, intermittent calls with listening pauses often mean baby simply wants to see your face or be held.',
     checklist: [
-      'Talk softly and make gentle eye contact so he knows you are near.',
+      'Talk softly and make gentle eye contact so baby knows you are near.',
       'Try skin-to-skin holding or a slow walk around the room.',
       'Offer a favorite comfort object or calm singing.',
     ],
@@ -84,13 +87,14 @@ export function getSensitivityMeta(level) {
 
 export class CryAnalyzer {
   constructor({ waveformCanvas, onUpdate, onCryEpisode, onBabbleDetected }) {
-    this.canvas = waveformCanvas;
-    this.ctx = waveformCanvas.getContext('2d');
+    this.canvas = waveformCanvas || null;
+    this.ctx = waveformCanvas ? waveformCanvas.getContext('2d') : null;
     this.onUpdate = onUpdate;
     this.onCryEpisode = onCryEpisode;
     this.onBabbleDetected = onBabbleDetected;
 
     this.audioCtx = null;
+    this.externalAudioCtx = false;
     this.analyser = null;
     this.source = null;
     this.rafId = null;
@@ -109,7 +113,9 @@ export class CryAnalyzer {
     this.inBurst = false;
     this.burstStartTs = 0;
     this.lastBurstEndTs = 0;
-    this.recentBursts = []; // { durationMs, pauseBeforeMs, meanPitch, highRatio, slope }
+    this._burstFrames = [];
+    this._missedCryFrames = 0;
+    this.recentBursts = []; // { ts, durationMs, pauseBeforeMs, meanPitch, highRatio, slope }
     this.currentState = 'calm';
     this.cryStartTs = null;
     this.calmSinceTs = null;
@@ -123,9 +129,11 @@ export class CryAnalyzer {
 
   start(stream, existingAudioCtx = null) {
     this.stop();
-    this.audioCtx = existingAudioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    this.externalAudioCtx = Boolean(existingAudioCtx);
+    this.audioCtx =
+      existingAudioCtx || new (window.AudioContext || window.webkitAudioContext)();
     if (this.audioCtx.state === 'suspended') {
-      this.audioCtx.resume();
+      this.audioCtx.resume().catch(() => {});
     }
 
     this.analyser = this.audioCtx.createAnalyser();
@@ -139,7 +147,10 @@ export class CryAnalyzer {
     this.freqData = new Uint8Array(this.analyser.frequencyBinCount);
     this.frames = [];
     this.recentBursts = [];
+    this._burstFrames = [];
+    this._missedCryFrames = 0;
     this.inBurst = false;
+    this.lastBurstEndTs = 0;
     this.cryStartTs = null;
     this.calmSinceTs = performance.now();
     this.currentState = 'calm';
@@ -178,11 +189,29 @@ export class CryAnalyzer {
       }
     }
     this.audioCtx = null;
-    this._drawFlatWaveform();
+    this.externalAudioCtx = false;
+    this._burstFrames = [];
+    this._missedCryFrames = 0;
+    this.inBurst = false;
+    this.drawFlatWaveform();
+  }
+
+  drawFlatWaveform() {
+    if (!this.ctx || !this.canvas) return;
+    const { ctx, canvas } = this;
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.strokeStyle = 'rgba(36, 33, 38, 0.14)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(0, h / 2);
+    ctx.lineTo(w, h / 2);
+    ctx.stroke();
   }
 
   _tick() {
-    if (!this.running || !this.analyser) return;
+    if (!this.running || !this.analyser || !this.audioCtx) return;
 
     this.analyser.getFloatTimeDomainData(this.timeData);
     this.analyser.getByteFrequencyData(this.freqData);
@@ -207,7 +236,7 @@ export class CryAnalyzer {
     const bands = this._computeSpectralBands(this.freqData, sampleRate);
     const thresholds = getSensitivityMeta(this.sensitivity);
 
-    // Infant vocalizations are harmonic (clarity > 0.25) and have strong energy in 260–2400 Hz
+    // Infant vocalizations are harmonic (clarity > 0.22) and have strong energy in 260–2400 Hz
     const isCryPitch = pitchHz >= 260 && pitchHz <= 950;
     const isVocalPitch = pitchHz >= 180 && pitchHz <= 1100;
     const isCryFrame =
@@ -287,9 +316,11 @@ export class CryAnalyzer {
     if (nextState === 'babble' && now - this.lastBabbleLogTs > 14000) {
       this.lastBabbleLogTs = now;
       const avgPitch = Math.round(this._meanValidPitch(recent));
+      const meanHigh =
+        recent.reduce((acc, f) => acc + f.highRatio, 0) / Math.max(1, recent.length);
       this.onBabbleDetected?.({
         pitchHz: avgPitch,
-        label: avgPitch > 420 ? 'Playful high-pitched cooing / babbling' : 'Soft babbling or early sounds',
+        label: classifyVocalSound(avgPitch, meanHigh),
       });
     }
 
@@ -312,11 +343,21 @@ export class CryAnalyzer {
       this.inBurst = true;
       this.burstStartTs = now;
       this._burstFrames = [frame];
+      this._missedCryFrames = 0;
     } else if (active && this.inBurst) {
       this._burstFrames.push(frame);
+      this._missedCryFrames = 0;
     } else if (!active && this.inBurst) {
-      // Allow tiny 200ms dips before closing burst
-      const durationMs = now - this.burstStartTs;
+      // Allow brief ~200ms (2 frames) dips before closing burst so natural jitter doesn't fragment bursts
+      this._missedCryFrames += 1;
+      if (this._missedCryFrames <= 2) {
+        return;
+      }
+
+      const lastCryFrame = this._burstFrames[this._burstFrames.length - 1];
+      const burstEndTs = lastCryFrame ? lastCryFrame.ts : now;
+      const durationMs = burstEndTs - this.burstStartTs;
+
       if (durationMs >= 250 && this._burstFrames.length >= 2) {
         const pitches = this._burstFrames.map((f) => f.pitchHz).filter((p) => p > 200);
         const meanPitch = pitches.length
@@ -331,9 +372,9 @@ export class CryAnalyzer {
         const pauseBeforeMs = this.lastBurstEndTs ? this.burstStartTs - this.lastBurstEndTs : 800;
 
         this.recentBursts.push({
-          ts: now,
+          ts: burstEndTs,
           durationMs,
-          pauseBeforeMs: Math.min(pauseBeforeMs, 5000),
+          pauseBeforeMs: Math.min(Math.max(0, pauseBeforeMs), 5000),
           meanPitch,
           highRatio,
           slope,
@@ -341,10 +382,11 @@ export class CryAnalyzer {
         if (this.recentBursts.length > 10) {
           this.recentBursts.shift();
         }
-        this.lastBurstEndTs = now;
+        this.lastBurstEndTs = burstEndTs;
       }
       this.inBurst = false;
       this._burstFrames = [];
+      this._missedCryFrames = 0;
     }
 
     // Prune bursts older than 20 seconds
@@ -525,6 +567,7 @@ export class CryAnalyzer {
   }
 
   _drawWaveform(data) {
+    if (!this.ctx || !this.canvas) return;
     const { ctx, canvas } = this;
     const w = canvas.width;
     const h = canvas.height;
@@ -557,19 +600,6 @@ export class CryAnalyzer {
       if (x === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     }
-    ctx.stroke();
-  }
-
-  _drawFlatWaveform() {
-    const { ctx, canvas } = this;
-    const w = canvas.width;
-    const h = canvas.height;
-    ctx.clearRect(0, 0, w, h);
-    ctx.strokeStyle = 'rgba(36, 33, 38, 0.14)';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(0, h / 2);
-    ctx.lineTo(w, h / 2);
     ctx.stroke();
   }
 }

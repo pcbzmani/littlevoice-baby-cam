@@ -1,8 +1,8 @@
 /**
- * Interactive Nursery Demo Simulator.
- * Creates a real MediaStream (canvas video + Web Audio synthesized acoustic stream)
+ * 100% Offline Interactive Nursery Demo Simulator.
+ * Creates a real local MediaStream (canvas video + Web Audio synthesized acoustic stream)
  * so parents can test cry classification, waveform visualization, auto-recording,
- * and speech logging without needing a live crying baby or webcam attached.
+ * and milestone logging without needing a live crying baby or webcam attached.
  */
 
 const SAMPLE_BABY_WORDS = [
@@ -27,10 +27,12 @@ export class DemoSimulator {
     this.dest = null;
     this.osc = null;
     this.overtoneOsc = null;
+    this.filter = null;
     this.gainNode = null;
     this.overtoneGain = null;
-    this.noiseGain = null;
+    this.noiseSource = null;
     this.patternTimer = null;
+    this.speechStartTimer = null;
     this.speechTimer = null;
     this.speechIdx = 0;
     this.stream = null;
@@ -44,7 +46,7 @@ export class DemoSimulator {
 
     this.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     if (this.audioCtx.state === 'suspended') {
-      this.audioCtx.resume();
+      this.audioCtx.resume().catch(() => {});
     }
     this.dest = this.audioCtx.createMediaStreamDestination();
 
@@ -77,7 +79,11 @@ export class DemoSimulator {
     this.overtoneGain.connect(this.dest);
 
     // Very soft ambient nursery floor
-    const noiseBuf = this.audioCtx.createBuffer(1, this.audioCtx.sampleRate * 2, this.audioCtx.sampleRate);
+    const noiseBuf = this.audioCtx.createBuffer(
+      1,
+      this.audioCtx.sampleRate * 2,
+      this.audioCtx.sampleRate
+    );
     const data = noiseBuf.getChannelData(0);
     for (let i = 0; i < data.length; i++) {
       data[i] = (Math.random() * 2 - 1) * 0.004;
@@ -91,9 +97,12 @@ export class DemoSimulator {
     this.overtoneOsc.start();
     this.noiseSource.start();
 
-    const canvasStream = this.canvas.captureStream(24);
+    const videoTracks =
+      typeof this.canvas.captureStream === 'function'
+        ? this.canvas.captureStream(24).getVideoTracks()
+        : [];
     this.stream = new MediaStream([
-      ...canvasStream.getVideoTracks(),
+      ...videoTracks,
       ...this.dest.stream.getAudioTracks(),
     ]);
 
@@ -106,8 +115,10 @@ export class DemoSimulator {
   setScenario(name) {
     this.scenario = name;
     clearInterval(this.patternTimer);
+    clearTimeout(this.speechStartTimer);
     clearInterval(this.speechTimer);
     this.patternTimer = null;
+    this.speechStartTimer = null;
     this.speechTimer = null;
 
     if (!this.audioCtx || !this.running) return;
@@ -126,6 +137,7 @@ export class DemoSimulator {
       const pulse = () => {
         if (!this.running || this.scenario !== 'hungry') return;
         const t = this.audioCtx.currentTime;
+        this.filter.Q.setValueAtTime(1.2, t);
         this.filter.frequency.setValueAtTime(950, t);
         this.osc.frequency.setValueAtTime(425, t);
         this.osc.frequency.linearRampToValueAtTime(475, t + 0.45);
@@ -142,10 +154,11 @@ export class DemoSimulator {
       pulse();
       this.patternTimer = setInterval(pulse, 1550);
     } else if (name === 'sleepy') {
-      // Longer drawn-out ~1.9s lower wails (~370 -> 325 Hz)
+      // Longer drawn-out ~1.9s lower wails (~385 -> 325 Hz)
       const pulse = () => {
         if (!this.running || this.scenario !== 'sleepy') return;
         const t = this.audioCtx.currentTime;
+        this.filter.Q.setValueAtTime(1.2, t);
         this.filter.frequency.setValueAtTime(680, t);
         this.osc.frequency.setValueAtTime(385, t);
         this.osc.frequency.linearRampToValueAtTime(325, t + 1.85);
@@ -186,6 +199,7 @@ export class DemoSimulator {
       const coo = () => {
         if (!this.running || this.scenario !== 'babble') return;
         const t = this.audioCtx.currentTime;
+        this.filter.Q.setValueAtTime(1.2, t);
         this.filter.frequency.setValueAtTime(850, t);
         this.osc.frequency.setValueAtTime(340, t);
         this.osc.frequency.linearRampToValueAtTime(420, t + 0.25);
@@ -204,7 +218,7 @@ export class DemoSimulator {
         this.speechIdx += 1;
         this.onSimulatedSpeech?.(phrase);
       };
-      setTimeout(emitWord, 700);
+      this.speechStartTimer = setTimeout(emitWord, 700);
       this.speechTimer = setInterval(emitWord, 3600);
     }
   }
@@ -212,8 +226,10 @@ export class DemoSimulator {
   stop() {
     this.running = false;
     clearInterval(this.patternTimer);
+    clearTimeout(this.speechStartTimer);
     clearInterval(this.speechTimer);
     this.patternTimer = null;
+    this.speechStartTimer = null;
     this.speechTimer = null;
 
     if (this.rafId) {
@@ -375,9 +391,9 @@ export class DemoSimulator {
       ctx.fill();
     }
 
-    // Subtle Demo label
+    // Subtle Demo label (local system font only)
     ctx.fillStyle = 'rgba(255, 255, 255, 0.58)';
-    ctx.font = '600 14px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText(`DEMO NURSERY · ${this.scenario.toUpperCase()}`, 32, h - 84);
+    ctx.font = '600 14px system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.fillText(`LOCAL DEMO NURSERY · ${this.scenario.toUpperCase()}`, 32, h - 84);
   }
 }

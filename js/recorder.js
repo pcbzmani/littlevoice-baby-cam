@@ -1,7 +1,7 @@
 /**
- * Video recording, photo snapshot, and short audio-clip capture helpers.
+ * 100% On-device video recording and photo snapshot helpers.
  * Automatically picks the best supported MediaRecorder MIME type across
- * Chrome, Edge, Safari, and Firefox.
+ * Chrome, Edge, Safari, and Firefox — zero network usage.
  */
 
 export function pickSupportedMimeType(kind = 'video') {
@@ -42,6 +42,7 @@ export class VideoRecorder {
     this.timerId = null;
     this.isRecording = false;
     this.meta = null;
+    this._stopResolvers = [];
   }
 
   start(stream, meta = { title: 'Manual Recording', note: '', trigger: 'manual' }) {
@@ -69,6 +70,10 @@ export class VideoRecorder {
       }
     };
 
+    this.mediaRecorder.onerror = () => {
+      this._finishStop(null);
+    };
+
     this.mediaRecorder.onstop = () => {
       const durationMs = Date.now() - this.startTs;
       const resolvedMime =
@@ -76,25 +81,35 @@ export class VideoRecorder {
       const blob = new Blob(this.chunks, { type: resolvedMime });
       const ext = resolvedMime.includes('mp4') ? 'mp4' : 'webm';
 
+      const savedMeta = this.meta;
       this.chunks = [];
       this.isRecording = false;
       clearInterval(this.timerId);
       this.timerId = null;
       this.onStateChange?.(false);
 
-      if (blob.size > 0) {
-        this.onSaved?.({
-          id: `vid_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-          kind: 'video',
-          createdAt: Date.now(),
-          durationMs,
-          title: this.meta?.title || 'Baby Video',
-          note: this.meta?.note || '',
-          trigger: this.meta?.trigger || 'manual',
-          mimeType: resolvedMime,
-          ext,
-          blob,
-        });
+      const clip =
+        blob.size > 0
+          ? {
+              id: `vid_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+              kind: 'video',
+              createdAt: Date.now(),
+              durationMs,
+              title: savedMeta?.title || 'Baby Video',
+              note: savedMeta?.note || '',
+              trigger: savedMeta?.trigger || 'manual',
+              mimeType: resolvedMime,
+              ext,
+              blob,
+            }
+          : null;
+
+      if (clip) {
+        Promise.resolve(this.onSaved?.(clip))
+          .catch(() => {})
+          .finally(() => this._resolvePendingStops(clip));
+      } else {
+        this._resolvePendingStops(null);
       }
     };
 
@@ -108,69 +123,90 @@ export class VideoRecorder {
     return true;
   }
 
+  _finishStop(result) {
+    this.chunks = [];
+    this.isRecording = false;
+    clearInterval(this.timerId);
+    this.timerId = null;
+    this.onStateChange?.(false);
+    this._resolvePendingStops(result);
+  }
+
+  _resolvePendingStops(result) {
+    const pending = this._stopResolvers.splice(0);
+    for (const resolve of pending) {
+      resolve(result);
+    }
+  }
+
   stop() {
     if (!this.isRecording || !this.mediaRecorder) return;
     if (this.mediaRecorder.state !== 'inactive') {
+      try {
+        this.mediaRecorder.requestData?.();
+      } catch (_) {
+        // ignore requestData errors on browsers that disallow it
+      }
       this.mediaRecorder.stop();
     }
+  }
+
+  /**
+   * Stops recording and waits until the final MediaRecorder chunks are flushed
+   * and persisted, preventing truncated clips when stopping the camera.
+   */
+  stopAsync(timeoutMs = 1800) {
+    if (!this.isRecording || !this.mediaRecorder || this.mediaRecorder.state === 'inactive') {
+      return Promise.resolve(null);
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(val);
+      };
+      const timer = setTimeout(() => done(null), timeoutMs);
+      this._stopResolvers.push(done);
+      this.stop();
+    });
   }
 }
 
 /**
  * Capture a JPEG or PNG snapshot from a live <video> or <canvas> element.
+ * Returns null if the video stream has not produced a frame yet.
  */
 export function captureFrameBlob(sourceEl, mimeType = 'image/jpeg', quality = 0.86) {
   return new Promise((resolve) => {
-    const width = sourceEl.videoWidth || sourceEl.width || 640;
-    const height = sourceEl.videoHeight || sourceEl.height || 360;
+    if (!sourceEl) {
+      resolve(null);
+      return;
+    }
+
+    const isVideo = sourceEl.tagName === 'VIDEO';
+    if (isVideo && (sourceEl.readyState < 2 || !sourceEl.videoWidth || !sourceEl.videoHeight)) {
+      resolve(null);
+      return;
+    }
+
+    const width = isVideo ? sourceEl.videoWidth : sourceEl.width;
+    const height = isVideo ? sourceEl.videoHeight : sourceEl.height;
+    if (!width || !height) {
+      resolve(null);
+      return;
+    }
+
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
     const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      resolve(null);
+      return;
+    }
     ctx.drawImage(sourceEl, 0, 0, width, height);
     canvas.toBlob((blob) => resolve(blob), mimeType, quality);
-  });
-}
-
-/**
- * Record a short audio-only snippet (e.g. 5 seconds) from the active stream
- * to pass into optional Gemini multimodal analysis.
- */
-export function recordAudioSnippet(stream, durationMs = 5000) {
-  return new Promise((resolve, reject) => {
-    const audioTracks = stream?.getAudioTracks?.() || [];
-    if (!audioTracks.length || typeof MediaRecorder === 'undefined') {
-      reject(new Error('No audio track available for snippet capture.'));
-      return;
-    }
-
-    const audioStream = new MediaStream(audioTracks);
-    const mimeType = pickSupportedMimeType('audio');
-    let recorder;
-    try {
-      recorder = mimeType
-        ? new MediaRecorder(audioStream, { mimeType })
-        : new MediaRecorder(audioStream);
-    } catch (err) {
-      reject(err);
-      return;
-    }
-
-    const chunks = [];
-    recorder.ondataavailable = (e) => {
-      if (e.data && e.data.size > 0) chunks.push(e.data);
-    };
-    recorder.onerror = (e) => reject(e.error || new Error('Audio capture failed'));
-    recorder.onstop = () => {
-      const resolvedMime = recorder.mimeType || mimeType || 'audio/webm';
-      resolve(new Blob(chunks, { type: resolvedMime }));
-    };
-
-    recorder.start();
-    setTimeout(() => {
-      if (recorder.state !== 'inactive') {
-        recorder.stop();
-      }
-    }, durationMs);
   });
 }

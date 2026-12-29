@@ -1,18 +1,27 @@
 /**
- * Real-time baby speech & early-word listener powered by the Web Speech API.
- * Gracefully degrades on browsers without SpeechRecognition while providing
- * early-word recognition hints and auto-restart during long nursery sessions.
+ * 100% On-Device Early-Word & Vocalization Interpreter.
+ *
+ * Intentionally does NOT use window.SpeechRecognition / webkitSpeechRecognition,
+ * because Chrome, Edge, and Safari stream microphone audio to external cloud
+ * servers for speech-to-text. Instead, LittleVoice detects cooing/babbling
+ * purely with local Web Audio math and gives parents 1-tap offline milestone
+ * chips + custom notes to log early baby words with zero network traffic.
  */
 
 const EARLY_WORD_HINTS = {
   mama: 'Calling for Mom',
+  amma: 'Calling for Mom',
   mommy: 'Calling for Mom',
   mom: 'Calling for Mom',
   dada: 'Calling for Dad',
+  appa: 'Calling for Dad',
+  papa: 'Calling for Dad',
   daddy: 'Calling for Dad',
   baba: 'Calling for Dad / Bottle',
   milk: 'Asking for milk',
+  paal: 'Asking for milk',
   water: 'Asking for water',
+  thanni: 'Asking for water',
   bottle: 'Asking for bottle',
   more: 'Wants more',
   up: 'Wants to be picked up',
@@ -22,13 +31,27 @@ const EARLY_WORD_HINTS = {
   hello: 'Saying hello',
   bye: 'Waving goodbye',
   ball: 'Pointing out a toy / ball',
-  hungry: 'Saying he is hungry',
+  hungry: 'Saying they are hungry',
   sleep: 'Feeling sleepy',
   sleepy: 'Feeling sleepy',
+  coo: 'Happy melodic cooing',
+  cooing: 'Happy melodic cooing',
+  giggle: 'Joyful laugh or giggle',
+  laugh: 'Joyful laugh or giggle',
 };
 
+export const QUICK_BABY_WORDS = [
+  { label: 'Mama', text: 'Mama' },
+  { label: 'Dada', text: 'Dada' },
+  { label: 'Milk', text: 'Milk' },
+  { label: 'Water', text: 'Water' },
+  { label: 'Up', text: 'Up please' },
+  { label: 'Happy Coo', text: 'Happy cooing' },
+  { label: 'Giggle', text: 'Sweet giggle' },
+];
+
 export function interpretEarlyWords(transcript) {
-  const lower = transcript.toLowerCase();
+  const lower = String(transcript || '').toLowerCase();
   const matched = [];
   for (const [word, meaning] of Object.entries(EARLY_WORD_HINTS)) {
     const regex = new RegExp(`\\b${word}\\b`, 'i');
@@ -39,120 +62,15 @@ export function interpretEarlyWords(transcript) {
   return matched;
 }
 
-export class SpeechTracker {
-  constructor({ onStatus, onInterim, onFinal }) {
-    this.onStatus = onStatus;
-    this.onInterim = onInterim;
-    this.onFinal = onFinal;
-
-    this.SpeechRecognition =
-      window.SpeechRecognition || window.webkitSpeechRecognition || null;
-    this.recognition = null;
-    this.active = false;
-    this.lang = 'en-US';
-    this.restartTimer = null;
+export function classifyVocalSound(pitchHz, highRatio = 0) {
+  if (pitchHz >= 520 && highRatio >= 0.18) {
+    return 'Bright squeal or playful giggle';
   }
-
-  get isSupported() {
-    return Boolean(this.SpeechRecognition);
+  if (pitchHz >= 420) {
+    return 'Playful high-pitched cooing / babbling';
   }
-
-  setLanguage(lang) {
-    this.lang = lang || 'en-US';
-    if (this.active) {
-      this.stop();
-      this.start();
-    }
+  if (pitchHz >= 260) {
+    return 'Soft melodic cooing or early syllables';
   }
-
-  start() {
-    if (!this.isSupported) {
-      this.onStatus?.('Acoustic mode (browser has no Web Speech API)');
-      return false;
-    }
-
-    this.stop();
-    this.active = true;
-    this._launchInstance();
-    return true;
-  }
-
-  stop() {
-    this.active = false;
-    if (this.restartTimer) {
-      clearTimeout(this.restartTimer);
-      this.restartTimer = null;
-    }
-    if (this.recognition) {
-      try {
-        this.recognition.onend = null;
-        this.recognition.stop();
-      } catch (_) {
-        // ignore stop errors
-      }
-      this.recognition = null;
-    }
-    this.onStatus?.('Mic off');
-  }
-
-  _launchInstance() {
-    if (!this.active || !this.SpeechRecognition) return;
-
-    const rec = new this.SpeechRecognition();
-    rec.lang = this.lang;
-    rec.continuous = true;
-    rec.interimResults = true;
-    rec.maxAlternatives = 1;
-
-    rec.onstart = () => {
-      this.onStatus?.(`Listening (${this.lang})`);
-    };
-
-    rec.onresult = (event) => {
-      let interimText = '';
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const res = event.results[i];
-        const text = (res[0]?.transcript || '').trim();
-        if (!text) continue;
-
-        if (res.isFinal) {
-          const confidence = Math.round((res[0]?.confidence || 0.7) * 100);
-          const hints = interpretEarlyWords(text);
-          this.onFinal?.({ text, confidence, hints });
-        } else {
-          interimText += (interimText ? ' ' : '') + text;
-        }
-      }
-      if (interimText) {
-        this.onInterim?.(interimText);
-      }
-    };
-
-    rec.onerror = (event) => {
-      if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-        this.active = false;
-        this.onStatus?.('Speech permission blocked');
-        return;
-      }
-      if (event.error !== 'no-speech' && event.error !== 'aborted') {
-        this.onStatus?.(`Listening paused (${event.error})`);
-      }
-    };
-
-    rec.onend = () => {
-      if (this.active) {
-        this.restartTimer = setTimeout(() => {
-          this._launchInstance();
-        }, 450);
-      }
-    };
-
-    this.recognition = rec;
-    try {
-      rec.start();
-    } catch (_) {
-      // Browser may reject rapid restarts; retry gently
-      this.restartTimer = setTimeout(() => this._launchInstance(), 900);
-    }
-  }
+  return 'Gentle babbling or vocal practice';
 }
