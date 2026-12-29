@@ -1,0 +1,25 @@
+{
+  "name": "LittleVoice — Offline Baby Cam & Cry Helper",
+  "short_name": "LittleVoice",
+  "description": "100% offline, zero-network baby camera that records video locally, analyzes cry patterns on-device, and logs early baby words.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#f7f3ec",
+  "theme_color": "#3d6e5d",
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

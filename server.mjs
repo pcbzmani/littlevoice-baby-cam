@@ -20,6 +20,7 @@ const MIME_TYPES = {
   '.js': 'application/javascript; charset=utf-8',
   '.mjs': 'application/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
@@ -28,6 +29,8 @@ const MIME_TYPES = {
 const STRICT_CSP = [
   "default-src 'self'",
   "connect-src 'none'",
+  "worker-src 'self'",
+  "manifest-src 'self'",
   "img-src 'self' data: blob:",
   "media-src 'self' blob:",
   "style-src 'self' 'unsafe-inline'",
@@ -39,9 +42,16 @@ const STRICT_CSP = [
   "form-action 'self'",
 ].join('; ');
 
+// Service worker requires same-origin connect-src ONLY to pre-cache static files
+const SW_CSP = "default-src 'self'; connect-src 'self'; script-src 'self';";
+
 const ALLOWED_STATIC = new Set([
   'index.html',
   'styles.css',
+  'manifest.webmanifest',
+  'sw.js',
+  'icons/icon-192.png',
+  'icons/icon-512.png',
   'js/app.js',
   'js/cryAnalyzer.js',
   'js/demoSimulator.js',
@@ -74,7 +84,7 @@ const server = http.createServer(async (req, res) => {
     const content = await fs.readFile(fullPath);
     res.writeHead(200, {
       'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
-      'Content-Security-Policy': STRICT_CSP,
+      'Content-Security-Policy': relPath === 'sw.js' ? SW_CSP : STRICT_CSP,
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer',
       'Cache-Control': 'no-store',

@@ -2,11 +2,18 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta
     http-equiv="Content-Security-Policy"
-    content="default-src 'self'; connect-src 'none'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self';"
+    content="default-src 'self'; connect-src 'none'; worker-src 'self'; manifest-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self';"
   />
+  <meta name="theme-color" content="#3d6e5d" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="LittleVoice" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <title>LittleVoice — 100% Offline Private Baby Cam &amp; Cry Helper</title>
   <meta
     name="description"
@@ -42,6 +49,15 @@
           <span class="status-dot"></span>
           <span id="privacyBadgeText">100% Offline · Zero Network</span>
         </div>
+
+        <button id="installAppBtn" class="btn btn-primary hidden" type="button" title="Install LittleVoice to your phone Home Screen for Airplane Mode use">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
+          <span>Install App</span>
+        </button>
 
         <button id="demoModeBtn" class="btn btn-secondary" type="button" title="Test cry detection and milestone logging without a live baby camera">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -156,6 +172,12 @@
             </div>
 
             <div class="controls-right">
+              <label class="toggle-inline" for="wakeLockToggle" title="Prevent your phone screen from sleeping while monitoring">
+                <input id="wakeLockToggle" type="checkbox" checked />
+                <span class="toggle-track"></span>
+                <span>Keep awake</span>
+              </label>
+
               <label class="toggle-inline" for="autoRecordToggle" title="Automatically record video locally whenever crying is detected">
                 <input id="autoRecordToggle" type="checkbox" checked />
                 <span class="toggle-track"></span>
@@ -329,6 +351,7 @@
             <li><strong>Zero Cloud Speech / AI:</strong> Both Gemini API uploads and browser cloud <code>SpeechRecognition</code> have been completely removed.</li>
             <li><strong>Zero External Assets:</strong> No Google Fonts, analytics, CDNs, or third-party scripts — safe even with Wi-Fi unplugged.</li>
             <li><strong>Local-Only Storage:</strong> Videos/photos live in your browser's IndexedDB; timeline notes live in localStorage.</li>
+            <li><strong>Phone Airplane-Mode PWA:</strong> Install to Home Screen (Android Chrome: menu ⋮ → <em>Add to Home screen</em>; iPhone Safari: Share → <em>Add to Home Screen</em>) — runs completely offline with Wi-Fi &amp; mobile data off.</li>
           </ul>
         </div>
       </div>

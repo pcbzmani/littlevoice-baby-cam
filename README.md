@@ -17,24 +17,20 @@ A **strictly local, zero-network** browser baby monitor that runs completely on 
 - **Offline Baby Vocal & Word Logger:** Automatically detects gentle cooing and babbling via local Web Audio math, plus 1-tap milestone chips (`Mama`, `Dada`, `Milk`, `Water`, `Up`, `Happy Coo`, `Giggle`) and a custom word input.
 - **Offline Interactive Demo Mode:** Test all cry profiles (*Calm*, *Hungry*, *Sleepy*, *Gas / Tummy*, *Babbling*) without a camera or crying baby using a local synthesized nursery stream.
 
-## Quick Start (100% Local)
+## Quick Start
 
-> Why use the local launcher instead of opening `index.html` directly via `file://`?  
-> Browsers restrict ES Modules (`<script type="module">`) and camera/microphone permissions on `file://` URLs, while allowing them cleanly on `http://127.0.0.1`.
+### On Mobile (Android & iPhone — Works in Airplane Mode!)
+1. Open **`https://pcbzmani.github.io/littlevoice-baby-cam/`** once on your phone.
+2. Wait 2 seconds until the green top badge says **`Offline Ready · Zero Network`**.
+3. Install to your Home Screen:
+   - **Android (Chrome/Edge):** Tap the **`Install App`** button in the top bar (or browser menu `⋮` → **Add to Home screen / Install app**).
+   - **iPhone (Safari):** Tap the **Share** icon → **Add to Home Screen**.
+4. You can now turn on **Airplane Mode / Wi-Fi OFF** — LittleVoice opens from your phone's local cache with **zero network traffic**, keeps the screen awake (`Keep awake` toggle), and stores all clips & logs only on your phone.
 
-### Option 1: One-Click Windows Launcher
-Double-click **`start-local.bat`** — it launches the loopback-only server at `http://127.0.0.1:8787` and opens your browser automatically.
-
-### Option 2: Command Line (Node.js — zero packages to install)
-```bash
-node server.mjs
-```
-Then open **`http://127.0.0.1:8787`** in Chrome, Edge, or Firefox.
-
-### Option 3: Python fallback
-```bash
-python -m http.server 8787 --bind 127.0.0.1
-```
+### On Windows / Laptop (100% Local Loopback)
+- **One-Click Windows Launcher:** Double-click **`start-local.bat`** — launches `server.mjs` strictly on `http://127.0.0.1:8787` and opens your browser.
+- **Command Line (Node.js):** `node server.mjs` → open `http://127.0.0.1:8787`.
+- **Python fallback:** `python -m http.server 8787 --bind 127.0.0.1`.
 
 ## Disclaimer
 

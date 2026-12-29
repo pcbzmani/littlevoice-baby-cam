@@ -20,6 +20,8 @@ import {
 import { DemoSimulator } from './demoSimulator.js';
 
 const dom = {
+  privacyBadgeText: document.getElementById('privacyBadgeText'),
+  installAppBtn: document.getElementById('installAppBtn'),
   demoModeBtn: document.getElementById('demoModeBtn'),
   settingsBtn: document.getElementById('settingsBtn'),
 
@@ -42,6 +44,7 @@ const dom = {
   recordBtnLabel: document.getElementById('recordBtnLabel'),
   snapshotBtn: document.getElementById('snapshotBtn'),
   flipCameraBtn: document.getElementById('flipCameraBtn'),
+  wakeLockToggle: document.getElementById('wakeLockToggle'),
   autoRecordToggle: document.getElementById('autoRecordToggle'),
 
   waveformCanvas: document.getElementById('waveformCanvas'),
@@ -86,6 +89,8 @@ let latestReasonLabel = '';
 let currentFilter = 'all';
 let timelineItems = loadTimeline();
 let clipObjectUrls = new Map();
+let deferredInstallPrompt = null;
+let screenWakeLock = null;
 
 // Core on-device engines
 const cryAnalyzer = new CryAnalyzer({
@@ -134,9 +139,69 @@ function init() {
   renderQuickWordChips();
   applySettingsToUI();
   bindEvents();
+  registerOfflinePwa();
   renderTimeline();
   renderClipsLibrary();
   cryAnalyzer.drawFlatWaveform();
+}
+
+function registerOfflinePwa() {
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    dom.installAppBtn?.classList.remove('hidden');
+  });
+
+  window.addEventListener('appinstalled', () => {
+    deferredInstallPrompt = null;
+    dom.installAppBtn?.classList.add('hidden');
+    if (dom.privacyBadgeText) {
+      dom.privacyBadgeText.textContent = 'Installed Offline · Zero Network';
+    }
+  });
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker
+      .register('./sw.js', { scope: './' })
+      .then((reg) => {
+        const markReady = () => {
+          if (dom.privacyBadgeText) {
+            dom.privacyBadgeText.textContent = 'Offline Ready · Zero Network';
+          }
+        };
+        if (reg.active) {
+          markReady();
+        } else {
+          navigator.serviceWorker.ready.then(markReady).catch(() => {});
+        }
+      })
+      .catch(() => {
+        // Ignore if running in a restricted context
+      });
+  }
+}
+
+async function acquireWakeLock() {
+  if (!dom.wakeLockToggle?.checked || !('wakeLock' in navigator) || mode === 'idle') return;
+  try {
+    if (screenWakeLock) return;
+    screenWakeLock = await navigator.wakeLock.request('screen');
+    screenWakeLock.addEventListener('release', () => {
+      screenWakeLock = null;
+    });
+  } catch (_) {
+    screenWakeLock = null;
+  }
+}
+
+async function releaseWakeLock() {
+  if (!screenWakeLock) return;
+  try {
+    await screenWakeLock.release();
+  } catch (_) {
+    // ignore release errors
+  }
+  screenWakeLock = null;
 }
 
 function renderQuickWordChips() {
@@ -175,6 +240,32 @@ function applySettingsToUI() {
 }
 
 function bindEvents() {
+  dom.installAppBtn?.addEventListener('click', async () => {
+    if (!deferredInstallPrompt) return;
+    deferredInstallPrompt.prompt();
+    try {
+      await deferredInstallPrompt.userChoice;
+    } catch (_) {
+      // ignore dismiss
+    }
+    deferredInstallPrompt = null;
+    dom.installAppBtn.classList.add('hidden');
+  });
+
+  dom.wakeLockToggle?.addEventListener('change', () => {
+    if (dom.wakeLockToggle.checked && mode !== 'idle') {
+      acquireWakeLock();
+    } else {
+      releaseWakeLock();
+    }
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && mode !== 'idle') {
+      acquireWakeLock();
+    }
+  });
+
   dom.startCameraBtn.addEventListener('click', () => startCamera());
   dom.startDemoOverlayBtn.addEventListener('click', () => startDemo('hungry'));
   dom.demoModeBtn.addEventListener('click', () => {
@@ -346,6 +437,7 @@ async function startCamera() {
 
     setControlsActive(true, false);
     cryAnalyzer.start(stream);
+    acquireWakeLock();
     dom.speechStatusBadge.textContent = 'Local mic active';
     dom.liveSpeechText.textContent =
       'Listening locally for cooing, babbling, or cries — tap a chip to log words.';
@@ -378,6 +470,7 @@ async function startDemo(initialScenario = 'hungry') {
 
   setControlsActive(true, true);
   cryAnalyzer.start(stream, audioCtx);
+  acquireWakeLock();
   dom.speechStatusBadge.textContent = 'Local demo active';
   dom.liveSpeechText.textContent =
     'Switch scenarios above to simulate crying or baby words — 100% offline.';
@@ -410,6 +503,7 @@ async function stopActiveSession() {
 
   cryAnalyzer.stop();
   demoSimulator.stop();
+  await releaseWakeLock();
 
   if (activeStream) {
     activeStream.getTracks().forEach((tr) => tr.stop());
