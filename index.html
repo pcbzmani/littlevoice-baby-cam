@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LittleVoice — Baby Cam, Cry Helper &amp; Speech Listener</title>
+  <meta name="description" content="Private, browser-based baby camera that records video, analyzes cry patterns with helpful clues, listens to early words and babbling, and optionally integrates Gemini AI." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%233d6e5d'/%3E%3Ccircle cx='12' cy='15' r='1.7' fill='%23faf7f2'/%3E%3Ccircle cx='20' cy='15' r='1.7' fill='%23faf7f2'/%3E%3Cpath d='M12.5 20.5c1 .9 2.2 1.3 3.5 1.3s2.5-.4 3.5-1.3' fill='none' stroke='%23faf7f2' stroke-width='2.1' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 12h.01M15 12h.01" />
+            <path d="M10 16c.5.3 1.2.5 2 .5s1.5-.2 2-.5" />
+            <path d="M19 6.3a9 9 0 0 1 1.8 3.9 2 2 0 0 1 0 3.6 9 9 0 0 1-17.6 0 2 2 0 0 1 0-3.6A9 9 0 0 1 12 3c2 0 3.5 1.1 3.5 2.5s-.9 2.5-2 2.5c-.8 0-1.5-.4-1.5-1" />
+          </svg>
+        </div>
+        <div>
+          <h1 class="brand-title">LittleVoice</h1>
+          <p class="brand-subtitle">Baby Cam · Cry Clues · Early Speech</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div id="privacyBadge" class="status-chip status-chip--private" title="All audio and video stay in your browser unless you enable Gemini AI">
+          <span class="status-dot"></span>
+          <span id="privacyBadgeText">On-Device Private</span>
+        </div>
+
+        <button id="demoModeBtn" class="btn btn-secondary" type="button" title="Test cry detection and speech tracking without a live baby camera">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="6 3 20 12 6 21 6 3" />
+          </svg>
+          <span>Try Demo</span>
+        </button>
+
+        <button id="settingsBtn" class="btn btn-ghost" type="button" aria-haspopup="dialog" aria-controls="settingsModal">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+          <span>Settings &amp; AI</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="main-grid">
+      <!-- Left Column: Camera Stage + Audio Visualizer + Speech Strip -->
+      <section class="stage-column" aria-label="Baby camera and live audio">
+        <div class="camera-card">
+          <div class="camera-viewport" id="cameraViewport">
+            <video id="cameraVideo" playsinline autoplay muted></video>
+            <canvas id="demoCanvas" class="hidden" width="960" height="600" aria-label="Simulated baby nursery view"></canvas>
+
+            <!-- Idle / Permission Overlay -->
+            <div id="cameraIdleOverlay" class="camera-overlay">
+              <div class="camera-overlay-inner">
+                <div class="camera-icon-circle" aria-hidden="true">
+                  <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+                    <circle cx="12" cy="13" r="3" />
+                  </svg>
+                </div>
+                <h2>Ready to watch &amp; listen</h2>
+                <p>Open your camera and microphone to record video, spot cry patterns, and capture your baby's words — all privately on your device.</p>
+                <div class="overlay-btn-row">
+                  <button id="startCameraBtn" class="btn btn-primary btn-lg" type="button">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="m22 8-6 4 6 4V8Z" />
+                      <rect width="14" height="12" x="2" y="6" rx="2" ry="2" />
+                    </svg>
+                    <span>Start Baby Camera</span>
+                  </button>
+                  <button id="startDemoOverlayBtn" class="btn btn-secondary btn-lg" type="button">
+                    <span>Launch Demo Mode</span>
+                  </button>
+                </div>
+                <p id="cameraErrorText" class="error-banner hidden" role="alert"></p>
+              </div>
+            </div>
+
+            <!-- Live HUD Overlays -->
+            <div class="camera-hud-top">
+              <div id="liveStateBadge" class="hud-pill hud-pill--idle">
+                <span class="hud-dot"></span>
+                <span id="liveStateText">Standby</span>
+              </div>
+
+              <div id="recordingPill" class="hud-pill hud-pill--rec hidden" aria-live="polite">
+                <span class="rec-dot"></span>
+                <span>REC</span>
+                <span id="recordingTimer" class="mono">00:00</span>
+              </div>
+            </div>
+
+            <!-- Demo Controls Bar (only visible in Demo Mode) -->
+            <div id="demoSimulatorBar" class="demo-bar hidden" role="region" aria-label="Demo scenario controls">
+              <span class="demo-bar-label">Simulate:</span>
+              <button class="demo-chip" data-demo="calm" type="button">Calm</button>
+              <button class="demo-chip" data-demo="hungry" type="button">Hungry Cry</button>
+              <button class="demo-chip" data-demo="sleepy" type="button">Sleepy Cry</button>
+              <button class="demo-chip" data-demo="tummy" type="button">Gas / Tummy Cry</button>
+              <button class="demo-chip" data-demo="babble" type="button">Babbling &amp; Words</button>
+            </div>
+          </div>
+
+          <!-- Camera Controls Footer -->
+          <div class="camera-controls">
+            <div class="controls-left">
+              <button id="toggleCameraBtn" class="btn btn-primary" type="button">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m22 8-6 4 6 4V8Z" />
+                  <rect width="14" height="12" x="2" y="6" rx="2" ry="2" />
+                </svg>
+                <span id="toggleCameraLabel">Start Camera</span>
+              </button>
+
+              <button id="recordBtn" class="btn btn-record" type="button" disabled>
+                <span class="record-circle" aria-hidden="true"></span>
+                <span id="recordBtnLabel">Record Video</span>
+              </button>
+
+              <button id="snapshotBtn" class="btn btn-secondary" type="button" disabled title="Save a still photo">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+                  <circle cx="12" cy="13" r="3" />
+                </svg>
+                <span>Photo</span>
+              </button>
+
+              <button id="flipCameraBtn" class="btn btn-ghost btn-icon-only" type="button" disabled title="Switch front/back camera" aria-label="Switch camera">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                  <path d="M3 3v5h5" />
+                  <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+                  <path d="M16 16h5v5" />
+                </svg>
+              </button>
+            </div>
+
+            <div class="controls-right">
+              <label class="toggle-inline" for="autoRecordToggle" title="Automatically record video whenever crying is detected">
+                <input id="autoRecordToggle" type="checkbox" checked />
+                <span class="toggle-track"></span>
+                <span>Auto-record cry</span>
+              </label>
+
+              <button id="analyzeAiBtn" class="btn btn-ai" type="button" disabled title="Analyze the last 6 seconds of audio &amp; current video frame with Gemini AI">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z" />
+                </svg>
+                <span id="analyzeAiLabel">Ask Gemini AI</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Audio Waveform & Live Speech Strip -->
+          <div class="audio-strip">
+            <div class="waveform-wrap">
+              <div class="waveform-meta">
+                <span class="meta-label">Nursery Sound</span>
+                <div class="audio-metrics mono">
+                  <span id="metricDb">-- dB</span>
+                  <span class="metric-sep">·</span>
+                  <span id="metricPitch">-- Hz</span>
+                </div>
+              </div>
+              <canvas id="waveformCanvas" width="600" height="58" aria-label="Live audio waveform"></canvas>
+            </div>
+
+            <div class="speech-strip">
+              <div class="speech-strip-header">
+                <span class="meta-label">What Baby Is Saying</span>
+                <span id="speechStatusBadge" class="mini-status">Mic off</span>
+              </div>
+              <p id="liveSpeechText" class="live-speech-text">
+                Start the camera or Demo Mode to hear baby words and babbling…
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Column: Cry Analysis Card + Voice/Event Timeline -->
+      <aside class="companion-column" aria-label="Cry insights and voice timeline">
+        <!-- Cry Reason & Mood Insight Card -->
+        <section class="panel insight-panel" id="insightPanel">
+          <div class="panel-header">
+            <div>
+              <p class="eyebrow">Live Interpretation</p>
+              <h2 id="insightHeadline" class="insight-headline">All calm in the nursery</h2>
+            </div>
+            <span id="insightSourceTag" class="source-tag">On-Device</span>
+          </div>
+
+          <p id="insightSummary" class="insight-summary">
+            When your baby cries or fusses, LittleVoice listens to pitch, rhythm, and intensity to suggest the most likely need — and you can tap <strong>Ask Gemini AI</strong> anytime for deeper audio + visual analysis.
+          </p>
+
+          <!-- Reason Likelihood Bars -->
+          <div id="reasonBreakdown" class="reason-list" aria-label="Cry reason possibilities">
+            <div class="reason-empty">Listening for sound patterns…</div>
+          </div>
+
+          <!-- Tailored Care Checklist -->
+          <div id="careChecklistWrap" class="care-checklist hidden">
+            <h3 class="checklist-title">Gentle checks to try</h3>
+            <ul id="careChecklist"></ul>
+          </div>
+
+          <p class="disclaimer-note">
+            Helpful clues only — not medical advice. Always check on your baby directly and consult a pediatrician if anything feels unusual.
+          </p>
+        </section>
+
+        <!-- Timeline: Baby Words + Cry Moments -->
+        <section class="panel timeline-panel">
+          <div class="panel-header">
+            <div>
+              <p class="eyebrow">Activity Log</p>
+              <h2 class="panel-title">Speech &amp; Cry Moments</h2>
+            </div>
+            <div class="filter-tabs" role="tablist" aria-label="Filter timeline">
+              <button class="filter-tab active" data-filter="all" type="button" role="tab" aria-selected="true">All</button>
+              <button class="filter-tab" data-filter="speech" type="button" role="tab" aria-selected="false">Speech</button>
+              <button class="filter-tab" data-filter="cry" type="button" role="tab" aria-selected="false">Cries</button>
+            </div>
+          </div>
+
+          <div id="timelineList" class="timeline-list" aria-live="polite">
+            <div class="empty-state">
+              <p>No moments logged yet.</p>
+              <span>Recognized baby words, cooing, and cry insights will appear here with timestamps.</span>
+            </div>
+          </div>
+        </section>
+      </aside>
+    </main>
+
+    <!-- Saved Video Recordings & Photos Library -->
+    <section class="library-section" aria-label="Saved recordings and snapshots">
+      <div class="section-header">
+        <div>
+          <p class="eyebrow">Stored Locally in Your Browser</p>
+          <h2 class="section-title">Recorded Videos &amp; Photos</h2>
+        </div>
+        <div class="library-actions">
+          <span id="clipCountLabel" class="muted-count">0 items</span>
+          <button id="clearLibraryBtn" class="btn btn-ghost btn-sm hidden" type="button">Clear All</button>
+        </div>
+      </div>
+
+      <div id="clipsGrid" class="clips-grid">
+        <div class="empty-library">
+          <p>Your recorded clips and snapshots will appear here.</p>
+          <span>Record manually anytime, or leave <strong>Auto-record cry</strong> on to automatically save cry moments so you can review or download them.</span>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Settings & Gemini AI Modal -->
+  <dialog id="settingsModal" class="modal" aria-labelledby="settingsModalTitle">
+    <form method="dialog" class="modal-card" id="settingsForm">
+      <div class="modal-header">
+        <div>
+          <p class="eyebrow">Preferences</p>
+          <h2 id="settingsModalTitle">Listening &amp; AI Settings</h2>
+        </div>
+        <button id="closeSettingsBtn" class="btn btn-ghost btn-icon-only" type="button" aria-label="Close settings">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6 6 18M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="modal-body">
+        <!-- Acoustic & Speech Settings -->
+        <div class="setting-group">
+          <h3>On-Device Listening</h3>
+
+          <div class="field">
+            <div class="field-row">
+              <label for="sensitivityRange">Cry detection sensitivity</label>
+              <span id="sensitivityValue" class="mono">Normal</span>
+            </div>
+            <input id="sensitivityRange" type="range" min="1" max="5" step="1" value="3" />
+            <p class="field-help">Raise for quiet rooms; lower if you use a loud white-noise machine or fan.</p>
+          </div>
+
+          <div class="field">
+            <label for="speechLangSelect">Speech recognition language</label>
+            <select id="speechLangSelect">
+              <option value="en-US">English (US)</option>
+              <option value="en-GB">English (UK)</option>
+              <option value="ar-SA">Arabic (العربية)</option>
+              <option value="es-ES">Spanish (Español)</option>
+              <option value="fr-FR">French (Français)</option>
+              <option value="hi-IN">Hindi (हिन्दी)</option>
+              <option value="ur-PK">Urdu (اردو)</option>
+              <option value="zh-CN">Mandarin Chinese (中文)</option>
+            </select>
+            <p class="field-help">Used by your browser's speech listener to catch early words and phrases.</p>
+          </div>
+        </div>
+
+        <hr class="modal-divider" />
+
+        <!-- Optional Gemini AI Settings -->
+        <div class="setting-group">
+          <div class="setting-group-head">
+            <h3>Optional Gemini AI Analysis</h3>
+            <span class="optional-tag">Optional</span>
+          </div>
+          <p class="field-help">
+            By default, LittleVoice runs <strong>100% locally</strong>. If you add your own Gemini API key, LittleVoice can send a short 6-second audio clip + video snapshot directly from your browser to Google's Gemini API for much richer cry-reason and baby-babble interpretation.
+          </p>
+
+          <div class="field">
+            <label for="geminiApiKeyInput">Gemini API Key</label>
+            <input id="geminiApiKeyInput" type="password" placeholder="AIza..." autocomplete="off" />
+            <p class="field-help">Stored only in this browser's local storage. Leave blank to stay 100% offline.</p>
+          </div>
+
+          <div class="field">
+            <label for="geminiModelSelect">Gemini Model</label>
+            <select id="geminiModelSelect">
+              <option value="gemini-2.5-flash">gemini-2.5-flash (Fast &amp; Multimodal — Recommended)</option>
+              <option value="gemini-2.5-pro">gemini-2.5-pro (Deeper Reasoning)</option>
+            </select>
+          </div>
+
+          <label class="checkbox-field" for="autoGeminiCryToggle">
+            <input id="autoGeminiCryToggle" type="checkbox" />
+            <span>Automatically ask Gemini AI when crying lasts over 5 seconds (max once per minute)</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button id="clearApiKeyBtn" class="btn btn-ghost" type="button">Clear API Key</button>
+        <button id="saveSettingsBtn" class="btn btn-primary" type="submit">Save Settings</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
