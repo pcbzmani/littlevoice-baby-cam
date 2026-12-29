@@ -50,6 +50,10 @@ const dom = {
   waveformCanvas: document.getElementById('waveformCanvas'),
   metricDb: document.getElementById('metricDb'),
   metricPitch: document.getElementById('metricPitch'),
+  audioResumeBtn: document.getElementById('audioResumeBtn'),
+  micLevelFill: document.getElementById('micLevelFill'),
+  quickSensitivityRange: document.getElementById('quickSensitivityRange'),
+  quickSensitivityLabel: document.getElementById('quickSensitivityLabel'),
   speechStatusBadge: document.getElementById('speechStatusBadge'),
   liveSpeechText: document.getElementById('liveSpeechText'),
   quickWordChips: document.getElementById('quickWordChips'),
@@ -98,6 +102,9 @@ const cryAnalyzer = new CryAnalyzer({
   onUpdate: handleAcousticUpdate,
   onCryEpisode: handleCryEpisode,
   onBabbleDetected: handleAcousticBabble,
+  onAudioSuspended: (suspended) => {
+    dom.audioResumeBtn?.classList.toggle('hidden', !suspended);
+  },
 });
 
 const videoRecorder = new VideoRecorder({
@@ -233,9 +240,16 @@ function logBabyWord(rawText, fallbackSub = 'Logged offline by parent') {
 }
 
 function applySettingsToUI() {
+  const meta = getSensitivityMeta(settings.sensitivity);
   dom.autoRecordToggle.checked = Boolean(settings.autoRecord);
   dom.sensitivityRange.value = String(settings.sensitivity);
-  dom.sensitivityValue.textContent = getSensitivityMeta(settings.sensitivity).label;
+  dom.sensitivityValue.textContent = meta.label;
+  if (dom.quickSensitivityRange) {
+    dom.quickSensitivityRange.value = String(settings.sensitivity);
+  }
+  if (dom.quickSensitivityLabel) {
+    dom.quickSensitivityLabel.textContent = meta.label;
+  }
   cryAnalyzer.setSensitivity(settings.sensitivity);
 }
 
@@ -306,6 +320,18 @@ function bindEvents() {
   dom.autoRecordToggle.addEventListener('change', () => {
     settings.autoRecord = dom.autoRecordToggle.checked;
     saveSettings(settings);
+  });
+
+  dom.audioResumeBtn?.addEventListener('click', async () => {
+    await cryAnalyzer.resumeAudio();
+    dom.audioResumeBtn.classList.add('hidden');
+  });
+
+  dom.quickSensitivityRange?.addEventListener('input', () => {
+    const val = Number(dom.quickSensitivityRange.value);
+    settings.sensitivity = val;
+    saveSettings(settings);
+    applySettingsToUI();
   });
 
   dom.customWordForm.addEventListener('submit', (e) => {
@@ -402,10 +428,26 @@ function openSettingsModal() {
 // =========================================================================
 
 async function startCamera() {
+  // Create & unlock AudioContext SYNCHRONOUSLY inside the user's tap/click
+  // so iOS Safari and Android Chrome never suspend the microphone analyzer!
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  let unlockedAudioCtx = null;
+  if (AudioCtx) {
+    try {
+      unlockedAudioCtx = new AudioCtx();
+      if (unlockedAudioCtx.state === 'suspended') {
+        unlockedAudioCtx.resume().catch(() => {});
+      }
+    } catch (_) {
+      unlockedAudioCtx = null;
+    }
+  }
+
   await stopActiveSession();
   dom.cameraErrorText.classList.add('hidden');
 
   if (!navigator.mediaDevices?.getUserMedia) {
+    try { unlockedAudioCtx?.close(); } catch (_) {}
     showCameraError(
       'Your browser does not allow camera access on this address. Launch LittleVoice with start-local.bat (http://127.0.0.1:8787) or click "Launch Demo Mode" to test right now.'
     );
@@ -436,14 +478,15 @@ async function startCamera() {
     dom.cameraIdleOverlay.classList.add('hidden');
 
     setControlsActive(true, false);
-    cryAnalyzer.start(stream);
+    cryAnalyzer.start(stream, unlockedAudioCtx, false);
     acquireWakeLock();
     dom.speechStatusBadge.textContent = 'Local mic active';
     dom.liveSpeechText.textContent =
-      'Listening locally for cooing, babbling, or cries — tap a chip to log words.';
+      'Listening live automatically (no need to press Record) — adjust Mic Sensitivity below if needed.';
     dom.liveSpeechText.classList.add('is-interim');
     return true;
   } catch (err) {
+    try { unlockedAudioCtx?.close(); } catch (_) {}
     const friendly =
       err?.name === 'NotAllowedError'
         ? 'Camera & microphone permission was denied. Please allow access in your browser address bar, or try Demo Mode.'
@@ -469,7 +512,7 @@ async function startDemo(initialScenario = 'hungry') {
   dom.cameraIdleOverlay.classList.add('hidden');
 
   setControlsActive(true, true);
-  cryAnalyzer.start(stream, audioCtx);
+  cryAnalyzer.start(stream, audioCtx, true);
   acquireWakeLock();
   dom.speechStatusBadge.textContent = 'Local demo active';
   dom.liveSpeechText.textContent =
@@ -519,6 +562,10 @@ async function stopActiveSession() {
   updateStateHud('idle', 'Standby');
   dom.metricDb.textContent = '-- dB';
   dom.metricPitch.textContent = '-- Hz';
+  if (dom.micLevelFill) {
+    dom.micLevelFill.style.width = '0%';
+    dom.micLevelFill.className = 'mic-meter-fill';
+  }
   dom.speechStatusBadge.textContent = 'Local acoustic';
   dom.liveSpeechText.textContent =
     'Auto-detects cooing & babbling locally. Tap a chip or type below to save an early word…';
@@ -549,6 +596,16 @@ function showCameraError(msg) {
 function handleAcousticUpdate(data) {
   dom.metricDb.textContent = `${data.db} dB`;
   dom.metricPitch.textContent = data.pitchHz > 0 ? `${data.pitchHz} Hz` : '-- Hz';
+
+  if (dom.micLevelFill) {
+    dom.micLevelFill.style.width = `${Math.max(2, data.levelPct || 0)}%`;
+    dom.micLevelFill.className =
+      data.state === 'cry'
+        ? 'mic-meter-fill is-cry'
+        : data.state === 'fuss'
+        ? 'mic-meter-fill is-fuss'
+        : 'mic-meter-fill';
+  }
 
   const hudLabels = {
     calm: 'Calm & Quiet',

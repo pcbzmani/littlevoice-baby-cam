@@ -2,10 +2,11 @@
  * On-device acoustic cry detector and pattern analyzer using Web Audio API.
  * 100% local DSP — zero network calls.
  *
- * Extracts RMS energy, fundamental pitch (F0 via autocorrelation),
- * spectral energy bands, spectral tonality, and rhythmic cry burst envelopes
- * to distinguish calm room noise, cooing/babbling, fussing, and crying,
- * then estimates likely needs with supportive care checklists.
+ * Tuned for REAL phone & laptop microphones across a nursery room:
+ * - Adaptive ambient room noise floor (ignores steady fans / AC hum)
+ * - Linear-power spectral bands in 80–4500 Hz (not diluted by 6–24 kHz mic hiss)
+ * - Autocorrelation pitch (240–1200 Hz) + breathy/raspy cry fallback
+ * - Breath-tolerant burst & episode tracking
  */
 
 import { classifyVocalSound } from './speechTracker.js';
@@ -73,12 +74,13 @@ export const CRY_REASONS = {
   },
 };
 
+// Calibrated for real mobile & laptop microphones at 0.5m–3m distance
 const SENSITIVITY_THRESHOLDS = {
-  1: { cryRms: 0.095, voiceRms: 0.036, label: 'Very Low (Noisy Room)' },
-  2: { cryRms: 0.072, voiceRms: 0.028, label: 'Low' },
-  3: { cryRms: 0.052, voiceRms: 0.020, label: 'Normal' },
-  4: { cryRms: 0.036, voiceRms: 0.014, label: 'High' },
-  5: { cryRms: 0.024, voiceRms: 0.010, label: 'Very High (Quiet Room)' },
+  1: { cryRms: 0.052, voiceRms: 0.022, floorMult: 2.6, label: 'Very Low (Noisy Room)' },
+  2: { cryRms: 0.032, voiceRms: 0.014, floorMult: 2.3, label: 'Low' },
+  3: { cryRms: 0.018, voiceRms: 0.0085, floorMult: 2.0, label: 'Normal' },
+  4: { cryRms: 0.012, voiceRms: 0.0055, floorMult: 1.8, label: 'High (Across Room)' },
+  5: { cryRms: 0.0075, voiceRms: 0.0038, floorMult: 1.6, label: 'Very High (Quiet Room)' },
 };
 
 export function getSensitivityMeta(level) {
@@ -86,12 +88,13 @@ export function getSensitivityMeta(level) {
 }
 
 export class CryAnalyzer {
-  constructor({ waveformCanvas, onUpdate, onCryEpisode, onBabbleDetected }) {
+  constructor({ waveformCanvas, onUpdate, onCryEpisode, onBabbleDetected, onAudioSuspended }) {
     this.canvas = waveformCanvas || null;
     this.ctx = waveformCanvas ? waveformCanvas.getContext('2d') : null;
     this.onUpdate = onUpdate;
     this.onCryEpisode = onCryEpisode;
     this.onBabbleDetected = onBabbleDetected;
+    this.onAudioSuspended = onAudioSuspended;
 
     this.audioCtx = null;
     this.externalAudioCtx = false;
@@ -102,12 +105,16 @@ export class CryAnalyzer {
     this.sensitivity = 3;
 
     this.timeData = null;
-    this.freqData = null;
+    this.freqFloatData = null;
 
     // Sliding acoustic window (~8 seconds at 10Hz = 80 frames)
     this.frames = [];
     this.maxFrames = 80;
     this.lastFeatureTs = 0;
+
+    // Adaptive ambient noise floor
+    this.noiseFloorRms = 0.003;
+    this._floorSeeded = false;
 
     // Burst / episode tracking
     this.inBurst = false;
@@ -115,9 +122,10 @@ export class CryAnalyzer {
     this.lastBurstEndTs = 0;
     this._burstFrames = [];
     this._missedCryFrames = 0;
-    this.recentBursts = []; // { ts, durationMs, pauseBeforeMs, meanPitch, highRatio, slope }
+    this.recentBursts = [];
     this.currentState = 'calm';
     this.cryStartTs = null;
+    this.lastCryActiveTs = 0;
     this.calmSinceTs = null;
     this.lastEpisodeLogTs = 0;
     this.lastBabbleLogTs = 0;
@@ -127,24 +135,41 @@ export class CryAnalyzer {
     this.sensitivity = Math.min(5, Math.max(1, Number(level) || 3));
   }
 
-  start(stream, existingAudioCtx = null) {
+  resetNoiseFloor() {
+    this.noiseFloorRms = 0.003;
+    this._floorSeeded = false;
+  }
+
+  async resumeAudio() {
+    if (this.audioCtx && this.audioCtx.state === 'suspended') {
+      try {
+        await this.audioCtx.resume();
+      } catch (_) {
+        // ignore
+      }
+    }
+    return this.audioCtx?.state || 'closed';
+  }
+
+  start(stream, existingAudioCtx = null, isExternalOwner = false) {
     this.stop();
-    this.externalAudioCtx = Boolean(existingAudioCtx);
+    this.externalAudioCtx = Boolean(existingAudioCtx && isExternalOwner);
     this.audioCtx =
       existingAudioCtx || new (window.AudioContext || window.webkitAudioContext)();
+
     if (this.audioCtx.state === 'suspended') {
       this.audioCtx.resume().catch(() => {});
     }
 
     this.analyser = this.audioCtx.createAnalyser();
     this.analyser.fftSize = 2048;
-    this.analyser.smoothingTimeConstant = 0.72;
+    this.analyser.smoothingTimeConstant = 0.65;
 
     this.source = this.audioCtx.createMediaStreamSource(stream);
     this.source.connect(this.analyser);
 
     this.timeData = new Float32Array(this.analyser.fftSize);
-    this.freqData = new Uint8Array(this.analyser.frequencyBinCount);
+    this.freqFloatData = new Float32Array(this.analyser.frequencyBinCount);
     this.frames = [];
     this.recentBursts = [];
     this._burstFrames = [];
@@ -152,9 +177,19 @@ export class CryAnalyzer {
     this.inBurst = false;
     this.lastBurstEndTs = 0;
     this.cryStartTs = null;
+    this.lastCryActiveTs = 0;
     this.calmSinceTs = performance.now();
     this.currentState = 'calm';
+    this.noiseFloorRms = 0.003;
+    this._floorSeeded = false;
     this.running = true;
+
+    // Notify UI if mobile browser kept AudioContext suspended
+    setTimeout(() => {
+      if (this.running && this.audioCtx?.state === 'suspended') {
+        this.onAudioSuspended?.(true);
+      }
+    }, 450);
 
     this._tick();
   }
@@ -193,6 +228,7 @@ export class CryAnalyzer {
     this._burstFrames = [];
     this._missedCryFrames = 0;
     this.inBurst = false;
+    this.onAudioSuspended?.(false);
     this.drawFlatWaveform();
   }
 
@@ -213,8 +249,12 @@ export class CryAnalyzer {
   _tick() {
     if (!this.running || !this.analyser || !this.audioCtx) return;
 
+    if (this.audioCtx.state === 'running') {
+      this.onAudioSuspended?.(false);
+    }
+
     this.analyser.getFloatTimeDomainData(this.timeData);
-    this.analyser.getByteFrequencyData(this.freqData);
+    this.analyser.getFloatFrequencyData(this.freqFloatData);
 
     this._drawWaveform(this.timeData);
 
@@ -233,23 +273,46 @@ export class CryAnalyzer {
     const db = rms > 0.0001 ? Math.max(-75, Math.round(20 * Math.log10(rms))) : -75;
 
     const { pitchHz, clarity } = this._estimatePitch(this.timeData, sampleRate);
-    const bands = this._computeSpectralBands(this.freqData, sampleRate);
+    const bands = this._computeSpectralBands(this.freqFloatData, sampleRate);
     const thresholds = getSensitivityMeta(this.sensitivity);
 
-    // Infant vocalizations are harmonic (clarity > 0.22) and have strong energy in 260–2400 Hz
-    const isCryPitch = pitchHz >= 260 && pitchHz <= 950;
-    const isVocalPitch = pitchHz >= 180 && pitchHz <= 1100;
+    // Effective cry threshold adapts gently to steady room noise (AC/fan) while staying capped
+    const effectiveCryRms = Math.min(
+      thresholds.cryRms * 2.4,
+      Math.max(thresholds.cryRms, this.noiseFloorRms * thresholds.floorMult)
+    );
+    const effectiveVoiceRms = Math.min(
+      thresholds.voiceRms * 2.2,
+      Math.max(thresholds.voiceRms, this.noiseFloorRms * 1.45)
+    );
+
+    // Infant cry spans 240–1200 Hz fundamental + strong 280–4500 Hz vocal energy vs <280 Hz room rumble
+    const isCryPitch = pitchHz >= 240 && pitchHz <= 1200;
+    const isVocalPitch = pitchHz >= 180 && pitchHz <= 1200;
+    const hasVocalEnergy = bands.vocalRatio >= 0.42;
+    const isLoudVocalBurst = rms >= effectiveCryRms * 1.45 && bands.vocalRatio >= 0.35;
+
     const isCryFrame =
-      rms >= thresholds.cryRms &&
-      (isCryPitch || bands.cryBandRatio > 0.32) &&
-      (clarity >= 0.22 || bands.highRatio > 0.22);
+      rms >= effectiveCryRms &&
+      (isLoudVocalBurst ||
+        ((isCryPitch || bands.cryBandRatio >= 0.32) && (hasVocalEnergy || clarity >= 0.18)));
 
     const isVoiceFrame =
       !isCryFrame &&
-      rms >= thresholds.voiceRms &&
+      rms >= effectiveVoiceRms &&
       isVocalPitch &&
-      clarity >= 0.26 &&
-      bands.cryBandRatio > 0.2;
+      (clarity >= 0.22 || bands.vocalRatio >= 0.45);
+
+    // Update slow ambient room noise floor ONLY when quiet/calm (never learns baby cries as background!)
+    if (!isCryFrame && !isVoiceFrame && rms > 0.0002) {
+      if (!this._floorSeeded) {
+        this.noiseFloorRms = Math.min(rms, thresholds.cryRms * 0.75);
+        this._floorSeeded = true;
+      } else {
+        const clamped = Math.min(rms, thresholds.cryRms * 0.85);
+        this.noiseFloorRms = this.noiseFloorRms * 0.96 + clamped * 0.04;
+      }
+    }
 
     const frame = {
       ts: now,
@@ -259,6 +322,7 @@ export class CryAnalyzer {
       clarity,
       cryBandRatio: bands.cryBandRatio,
       highRatio: bands.highRatio,
+      vocalRatio: bands.vocalRatio,
       isCryFrame,
       isVoiceFrame,
     };
@@ -270,17 +334,22 @@ export class CryAnalyzer {
 
     this._trackBursts(frame, now);
 
-    // Evaluate last 2.5 seconds (~25 frames)
-    const recent = this.frames.slice(-25);
+    // Evaluate last 2.0 seconds (~20 frames) for responsive real-time detection
+    const recent = this.frames.slice(-20);
     const cryFrameRatio = recent.filter((f) => f.isCryFrame).length / Math.max(1, recent.length);
     const voiceFrameRatio = recent.filter((f) => f.isVoiceFrame).length / Math.max(1, recent.length);
 
     let nextState = 'calm';
-    if (cryFrameRatio >= 0.38) {
+    if (cryFrameRatio >= 0.28) {
       nextState = 'cry';
-    } else if (cryFrameRatio >= 0.16) {
+      this.lastCryActiveTs = now;
+    } else if (cryFrameRatio >= 0.14) {
       nextState = 'fuss';
-    } else if (voiceFrameRatio >= 0.22) {
+      this.lastCryActiveTs = now;
+    } else if (this.lastCryActiveTs && now - this.lastCryActiveTs < 1400 && this.currentState === 'cry') {
+      // Hold cry briefly across a baby's quick inhale breath
+      nextState = 'fuss';
+    } else if (voiceFrameRatio >= 0.2) {
       nextState = 'babble';
     }
 
@@ -300,8 +369,8 @@ export class CryAnalyzer {
     const calmDurationMs = this.calmSinceTs ? now - this.calmSinceTs : 0;
     const reasons = nextState === 'cry' || nextState === 'fuss' ? this._classifyCryReasons() : [];
 
-    // Emit cry episode event once sustained (>2.4s) and rate-limited every 18s
-    if (nextState === 'cry' && cryDurationMs >= 2400 && now - this.lastEpisodeLogTs > 18000 && reasons.length > 0) {
+    // Emit cry episode event once sustained (>2.0s) and rate-limited every 18s
+    if (nextState === 'cry' && cryDurationMs >= 2000 && now - this.lastEpisodeLogTs > 18000 && reasons.length > 0) {
       this.lastEpisodeLogTs = now;
       this.onCryEpisode?.({
         topReason: reasons[0],
@@ -324,10 +393,15 @@ export class CryAnalyzer {
       });
     }
 
+    // Normalized meter level (0..100) relative to effective cry threshold (threshold sits at 60%)
+    const levelPct = Math.min(100, Math.round((rms / Math.max(0.004, effectiveCryRms)) * 60));
+
     this.onUpdate?.({
       state: nextState,
       db,
       rms,
+      levelPct,
+      thresholdDb: Math.round(20 * Math.log10(Math.max(0.0001, effectiveCryRms))),
       pitchHz: Math.round(pitchHz),
       cryDurationMs,
       calmDurationMs,
@@ -362,7 +436,7 @@ export class CryAnalyzer {
         const pitches = this._burstFrames.map((f) => f.pitchHz).filter((p) => p > 200);
         const meanPitch = pitches.length
           ? pitches.reduce((a, b) => a + b, 0) / pitches.length
-          : 420;
+          : 440;
         const slope =
           pitches.length >= 4
             ? pitches[pitches.length - 1] - pitches[0]
@@ -389,14 +463,13 @@ export class CryAnalyzer {
       this._missedCryFrames = 0;
     }
 
-    // Prune bursts older than 20 seconds
     this.recentBursts = this.recentBursts.filter((b) => now - b.ts <= 20000);
   }
 
   _classifyCryReasons() {
     const windowFrames = this.frames.slice(-32);
     const activeFrames = windowFrames.filter((f) => f.isCryFrame || f.isVoiceFrame);
-    const pitches = activeFrames.map((f) => f.pitchHz).filter((p) => p >= 220 && p <= 980);
+    const pitches = activeFrames.map((f) => f.pitchHz).filter((p) => p >= 220 && p <= 1180);
     const meanPitch = pitches.length
       ? pitches.reduce((a, b) => a + b, 0) / pitches.length
       : 450;
@@ -413,7 +486,7 @@ export class CryAnalyzer {
 
     const meanRms = activeFrames.length
       ? activeFrames.reduce((a, f) => a + f.rms, 0) / activeFrames.length
-      : 0.06;
+      : 0.04;
 
     const now = performance.now();
     const recentBursts = this.recentBursts.filter((b) => now - b.ts <= 8000);
@@ -429,7 +502,6 @@ export class CryAnalyzer {
       ? recentBursts.reduce((a, b) => a + b.slope, 0) / recentBursts.length
       : 0;
 
-    // Score each acoustic profile
     const scores = {
       hungry: 14,
       sleepy: 12,
@@ -438,33 +510,33 @@ export class CryAnalyzer {
       attention: 12,
     };
 
-    // Hungry: steady rhythmic bursts (~650-1650ms), moderate pitch (390-530 Hz), regular short pauses
+    // Hungry: steady rhythmic bursts (~600-1650ms), moderate pitch (385-530 Hz), regular short pauses
     if (meanPitch >= 385 && meanPitch <= 530) scores.hungry += 30;
     if (avgBurstMs >= 600 && avgBurstMs <= 1650) scores.hungry += 18;
     if (avgPauseMs >= 300 && avgPauseMs <= 1250) scores.hungry += 14;
-    if (pitchStd < 75 && meanHighRatio < 0.25) scores.hungry += 10;
+    if (pitchStd < 75 && meanHighRatio < 0.34) scores.hungry += 10;
 
-    // Sleepy: lower pitch (280-415 Hz), drawn-out whining bursts (>1400ms), falling contour, low high-freq tension
-    if (meanPitch >= 280 && meanPitch <= 415) scores.sleepy += 34;
+    // Sleepy: lower pitch (260-415 Hz), drawn-out whining bursts (>1350ms), falling contour
+    if (meanPitch >= 260 && meanPitch <= 415) scores.sleepy += 34;
     if (avgBurstMs >= 1350 && meanPitch < 460) scores.sleepy += 22;
     if (avgSlope < -15) scores.sleepy += 16;
-    if (meanHighRatio < 0.19 && meanPitch < 450) scores.sleepy += 12;
+    if (meanHighRatio < 0.24 && meanPitch < 450) scores.sleepy += 12;
 
-    // Tummy / Gas / Pain: high pitch (>535 Hz) or strong upper-harmonic tension + sharp intensity
+    // Tummy / Gas / Pain: high pitch (>535 Hz) or strong upper-harmonic tension + intensity
     if (meanPitch >= 535) scores.tummy += 44;
-    if (meanHighRatio >= 0.24) scores.tummy += 32;
-    if (meanRms >= 0.085) scores.tummy += 16;
+    if (meanHighRatio >= 0.30) scores.tummy += 32;
+    if (meanRms >= 0.065) scores.tummy += 16;
     if (avgPauseMs < 650 && meanPitch >= 500) scores.tummy += 12;
 
     // Discomfort / Diaper: medium-high fluctuating pitch (440-560 Hz), higher variance
     if (meanPitch >= 440 && meanPitch <= 560) scores.discomfort += 18;
     if (pitchStd >= 65) scores.discomfort += 24;
-    if (meanHighRatio >= 0.18 && meanHighRatio < 0.26) scores.discomfort += 12;
+    if (meanHighRatio >= 0.22 && meanHighRatio < 0.36) scores.discomfort += 12;
 
     // Wants comfort / attention: shorter intermittent calls with longer pauses
     if (avgBurstMs < 850 && meanPitch < 520) scores.attention += 20;
     if (avgPauseMs > 1300) scores.attention += 26;
-    if (meanRms < 0.075) scores.attention += 12;
+    if (meanRms < 0.045) scores.attention += 12;
 
     const total = Object.values(scores).reduce((a, b) => a + b, 0);
     return Object.entries(scores)
@@ -477,7 +549,7 @@ export class CryAnalyzer {
   }
 
   _meanValidPitch(frames) {
-    const valid = frames.map((f) => f.pitchHz).filter((p) => p >= 180 && p <= 1050);
+    const valid = frames.map((f) => f.pitchHz).filter((p) => p >= 180 && p <= 1200);
     if (!valid.length) return 0;
     return valid.reduce((a, b) => a + b, 0) / valid.length;
   }
@@ -492,10 +564,10 @@ export class CryAnalyzer {
 
   _estimatePitch(buffer, sampleRate) {
     const rms = this._computeRms(buffer);
-    if (rms < 0.01) return { pitchHz: 0, clarity: 0 };
+    if (rms < 0.004) return { pitchHz: 0, clarity: 0 };
 
     const minFreq = 180;
-    const maxFreq = 1000;
+    const maxFreq = 1200;
     const minLag = Math.floor(sampleRate / maxFreq);
     const maxLag = Math.min(Math.floor(sampleRate / minFreq), Math.floor(buffer.length / 2));
 
@@ -524,7 +596,7 @@ export class CryAnalyzer {
       }
     }
 
-    if (globalBestLag === -1 || globalMax < 0.22) {
+    if (globalBestLag === -1 || globalMax < 0.18) {
       return { pitchHz: 0, clarity: globalMax };
     }
 
@@ -545,24 +617,44 @@ export class CryAnalyzer {
     return { pitchHz: sampleRate / chosenLag, clarity: corrs[chosenLag] };
   }
 
-  _computeSpectralBands(freqData, sampleRate) {
+  /**
+   * Computes linear acoustic power ratios strictly within 80–4500 Hz
+   * so high-frequency microphone hiss (6–24 kHz) never dilutes real cry energy.
+   */
+  _computeSpectralBands(freqFloatData, sampleRate) {
     const nyquist = sampleRate / 2;
-    const binHz = nyquist / freqData.length;
-    let total = 0;
-    let cryBand = 0;
-    let highBand = 0;
+    const binHz = nyquist / freqFloatData.length;
+    let lowPower = 0;
+    let cryPower = 0;
+    let highPower = 0;
 
-    for (let i = 1; i < freqData.length; i++) {
+    for (let i = 1; i < freqFloatData.length; i++) {
       const hz = i * binHz;
-      const val = freqData[i];
-      total += val;
-      if (hz >= 300 && hz <= 1500) cryBand += val;
-      if (hz > 1500 && hz <= 4200) highBand += val;
+      if (hz > 4500) break;
+      if (hz < 80) continue;
+
+      const db = freqFloatData[i];
+      if (!Number.isFinite(db) || db < -95) continue;
+      const power = 10 ** (db / 10);
+
+      if (hz < 280) {
+        lowPower += power;
+      } else if (hz <= 1600) {
+        cryPower += power;
+      } else {
+        highPower += power;
+      }
+    }
+
+    const total = lowPower + cryPower + highPower;
+    if (total <= 0) {
+      return { cryBandRatio: 0, highRatio: 0, vocalRatio: 0 };
     }
 
     return {
-      cryBandRatio: total > 0 ? cryBand / total : 0,
-      highRatio: total > 0 ? highBand / total : 0,
+      cryBandRatio: cryPower / total,
+      highRatio: highPower / total,
+      vocalRatio: (cryPower + highPower) / total,
     };
   }
 
@@ -592,10 +684,11 @@ export class CryAnalyzer {
     ctx.lineWidth = 2.2;
     ctx.beginPath();
 
+    // Boost visual waveform gain slightly for quiet real-room mics so parents see motion clearly
     const step = Math.max(1, Math.floor(data.length / w));
     for (let x = 0; x < w; x++) {
       const idx = x * step;
-      const v = data[idx] || 0;
+      const v = Math.max(-1, Math.min(1, (data[idx] || 0) * 2.4));
       const y = h / 2 + v * (h * 0.44);
       if (x === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);

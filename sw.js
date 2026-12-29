@@ -4,7 +4,7 @@
  * - Strictly blocks any cross-origin request; only serves same-origin cached assets.
  */
 
-const CACHE_NAME = 'littlevoice-offline-v1';
+const CACHE_NAME = 'littlevoice-offline-v2';
 
 const APP_SHELL_ASSETS = [
   './',

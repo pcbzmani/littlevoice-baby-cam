@@ -206,7 +206,7 @@ export class DemoSimulator {
         this.osc.frequency.linearRampToValueAtTime(360, t + 0.5);
 
         this.gainNode.gain.setValueAtTime(0.001, t);
-        this.gainNode.gain.linearRampToValueAtTime(0.065, t + 0.08);
+        this.gainNode.gain.linearRampToValueAtTime(0.032, t + 0.08);
         this.gainNode.gain.linearRampToValueAtTime(0.001, t + 0.52);
       };
       coo();

@@ -602,11 +602,83 @@ body {
 
 #waveformCanvas {
   width: 100%;
-  height: 76px;
+  height: 62px;
   display: block;
   border-radius: 8px;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
+}
+
+.audio-resume-btn {
+  margin-top: 8px;
+  width: 100%;
+}
+
+.mic-meter-row {
+  margin-top: 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.mic-meter-track {
+  position: relative;
+  width: 100%;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.mic-meter-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: var(--radius-pill);
+  background: var(--sage-500);
+  transition: width 0.1s linear, background-color 0.15s ease;
+}
+
+.mic-meter-fill.is-fuss {
+  background: var(--amber-500);
+}
+
+.mic-meter-fill.is-cry {
+  background: var(--terracotta-500);
+}
+
+.mic-meter-threshold {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 60%;
+  width: 2px;
+  background: var(--terracotta-600);
+  opacity: 0.75;
+}
+
+.quick-sens-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.76rem;
+  color: var(--ink-secondary);
+}
+
+.quick-sens-row label {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.quick-sens-row input[type='range'] {
+  flex: 1;
+  min-width: 70px;
+  accent-color: var(--sage-600);
+}
+
+.quick-sens-row span {
+  font-size: 0.72rem;
+  white-space: nowrap;
 }
 
 .mini-status {

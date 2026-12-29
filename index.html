@@ -198,6 +198,22 @@
                 </div>
               </div>
               <canvas id="waveformCanvas" width="600" height="58" aria-label="Live audio waveform"></canvas>
+
+              <button id="audioResumeBtn" class="btn btn-record btn-sm hidden audio-resume-btn" type="button">
+                Tap here to unmute Mic Listener (Mobile Audio Lock)
+              </button>
+
+              <div class="mic-meter-row" title="When sound crosses the marker line, LittleVoice starts cry analysis automatically (no need to press Record)">
+                <div class="mic-meter-track">
+                  <div id="micLevelFill" class="mic-meter-fill"></div>
+                  <div class="mic-meter-threshold" title="Cry detection trigger line"></div>
+                </div>
+                <div class="quick-sens-row">
+                  <label for="quickSensitivityRange">Mic Sensitivity</label>
+                  <input id="quickSensitivityRange" type="range" min="1" max="5" step="1" value="3" />
+                  <span id="quickSensitivityLabel" class="mono">Normal</span>
+                </div>
+              </div>
             </div>
 
             <div class="speech-strip">
